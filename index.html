@@ -232,7 +232,7 @@
       <input type="checkbox" id="indoorAtten">
     </div>
     <div class="toggle-row">
-      <span>🗺️ オンライン地図タイル</span>
+      <span>🗺️ 背景地図を表示</span>
       <input type="checkbox" id="tileOverlay" checked>
     </div>
     <div class="slider-row">
@@ -306,6 +306,7 @@
   let urbanAtten = false;
   let indoorAtten = false;
   let useTileOverlay = true;
+  let showBaseMap = true;
 
   // Real-time wave state
   let strikeEpochMs = performance.now();
@@ -1152,7 +1153,12 @@
     const elapsedSec = (now - strikeEpochMs) / 1000;
     ctx.save();
     applyViewTransform();
-    drawVectorBaseMap();
+    if (showBaseMap) {
+      drawVectorBaseMap();
+    } else {
+      ctx.fillStyle = '#101b2a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     if (lightningDisplayMode === 'single') {
       if (hasObservedStrike) drawThunderZones(elapsedSec);
     } else {
@@ -1319,7 +1325,7 @@
   });
 
   // UI Event Bindings
-  document.getElementById('tileOverlay').addEventListener('change', (e) => { useTileOverlay = e.target.checked; });
+  document.getElementById('tileOverlay').addEventListener('change', (e) => { showBaseMap = e.target.checked; });
 
   document.getElementById('maxDistSlider').addEventListener('input', (e) => {
     maxDistKm = parseFloat(e.target.value);
@@ -1363,11 +1369,11 @@
 
   document.getElementById('zoomInBtn').addEventListener('click', () => {
     zoom = Math.min(18, zoom + 0.7);
-    document.getElementById('coordBadge').textContent = `GSI ${baseMapStyle} / Zoom: ${zoom.toFixed(1)}`;
+    updateMapBadge();
   });
   document.getElementById('zoomOutBtn').addEventListener('click', () => {
     zoom = Math.max(5, zoom - 0.7);
-    document.getElementById('coordBadge').textContent = `GSI ${baseMapStyle} / Zoom: ${zoom.toFixed(1)}`;
+    updateMapBadge();
   });
 
   document.querySelectorAll('.preset-grid button').forEach(btn => {
