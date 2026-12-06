@@ -998,3 +998,507 @@
         refreshRadar();
       }
     } else {
+      status.textContent = radarBaseTime
+        ? `OFF。最新取得 ${formatJmaTime(radarValidTime)}`
+        : 'OFF。ONにすると最新の実況タイルを取得するよ。';
+    }
+  }
+
+  function drawThunderZones(elapsedSec) {
+    if (!hasObservedStrike) return;
+    const origin = latLonToScreen(strikeLat, strikeLon);
+    const ppk = pixelsPerKm(strikeLat);
+    const factor = getEffectiveFactor();
+
+    // Wind offset shift (km per second * characteristic travel time)
+    const windShiftPx = (windSpeed * 0.025) * ppk;
+
+    const rOuterKm = maxDistKm * factor;
+    const rMidKm = 10.0 * factor;
+    const rInnerKm = 3.0 * factor;
+
+    const zones = [
+      { rKm: rOuterKm, fill: 'rgba(56, 189, 248, 0.16)', stroke: 'rgba(56, 189, 248, 0.85)', label: `遠雷限界 ${rOuterKm.toFixed(1)}km` },
+      { rKm: rMidKm, fill: 'rgba(245, 158, 11, 0.22)', stroke: 'rgba(245, 158, 11, 0.92)', label: `まともに聞こえる ${rMidKm.toFixed(1)}km` },
+      { rKm: rInnerKm, fill: 'rgba(239, 68, 68, 0.28)', stroke: 'rgba(239, 68, 68, 0.95)', label: `爆音・地響き ${rInnerKm.toFixed(1)}km` }
+    ];
+
+    zones.forEach((z, idx) => {
+      const cx = origin.x + windShiftPx * (1 - idx * 0.3);
+      const cy = origin.y - windShiftPx * 0.4 * (1 - idx * 0.3);
+      const radiusPx = Math.max(4, z.rKm * ppk);
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, radiusPx, 0, Math.PI * 2);
+      ctx.fillStyle = z.fill;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.setLineDash(idx === 0 ? [6, 5] : []);
+      ctx.strokeStyle = z.stroke;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Distance label on top edge
+      ctx.font = 'bold 11px sans-serif';
+      const labelY = cy - radiusPx - 6;
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.lineWidth = 3;
+      ctx.strokeText(z.label, cx - 45, labelY);
+      ctx.fillStyle = z.stroke;
+      ctx.fillText(z.label, cx - 45, labelY);
+    });
+
+    // Real-time acoustic wavefront (343 m/s + wind)
+    const soundSpeedKmPerSec = (343 + windSpeed) / 1000;
+    const waveKm = elapsedSec * soundSpeedKmPerSec;
+    if (waveActive && waveKm <= rOuterKm * 1.15) {
+      const wavePx = waveKm * ppk;
+      ctx.beginPath();
+      ctx.arc(origin.x, origin.y, wavePx, 0, Math.PI * 2);
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 3;
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // Live wavefront badge
+      const badgeX = origin.x + wavePx * Math.cos(-Math.PI / 4);
+      const badgeY = origin.y + wavePx * Math.sin(-Math.PI / 4);
+      const tag = `🔊 +${elapsedSec.toFixed(1)}s (${waveKm.toFixed(2)}km)`;
+      ctx.font = 'bold 12px monospace';
+      const tw = ctx.measureText(tag).width;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.fillRect(badgeX + 4, badgeY - 12, tw + 10, 20);
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(badgeX + 4, badgeY - 12, tw + 10, 20);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(tag, badgeX + 9, badgeY + 1);
+    }
+
+    // Strike origin marker (⚡)
+    ctx.beginPath();
+    ctx.arc(origin.x, origin.y, 13, 0, Math.PI * 2);
+    ctx.fillStyle = '#ef4444';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#fef08a';
+    ctx.stroke();
+
+    ctx.font = 'bold 14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    ctx.fillText('⚡', origin.x, origin.y + 1);
+    ctx.textAlign = 'left';
+
+    // Observation / Measurement Marker
+    if (hasMeasurePoint) {
+      const mPt = latLonToScreen(measureLat, measureLon);
+      const distKm = haversineKm(strikeLat, strikeLon, measureLat, measureLon);
+      const arrivalSec = distKm / soundSpeedKmPerSec;
+
+      // Dashed line from strike to observer
+      ctx.beginPath();
+      ctx.moveTo(origin.x, origin.y);
+      ctx.lineTo(mPt.x, mPt.y);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(mPt.x, mPt.y, 8, 0, Math.PI * 2);
+      ctx.fillStyle = '#0284c7';
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const arrived = elapsedSec >= arrivalSec;
+      const obsLabel = arrived
+        ? `📍 観測点: ${distKm.toFixed(2)}km (到達済 +${arrivalSec.toFixed(1)}s)`
+        : `📍 観測点: ${distKm.toFixed(2)}km (あと ${(arrivalSec - elapsedSec).toFixed(1)}s で到達)`;
+
+      ctx.font = 'bold 11px sans-serif';
+      const w = ctx.measureText(obsLabel).width;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.fillRect(mPt.x + 12, mPt.y - 11, w + 10, 22);
+      ctx.strokeStyle = arrived ? '#4ade80' : '#38bdf8';
+      ctx.strokeRect(mPt.x + 12, mPt.y - 11, w + 10, 22);
+      ctx.fillStyle = arrived ? '#86efac' : '#e0f2fe';
+      ctx.fillText(obsLabel, mPt.x + 17, mPt.y + 2);
+    }
+  }
+
+  function updateStatusPanel(elapsedSec = 0) {
+    if (!hasObservedStrike) {
+      document.getElementById('statusInfo').innerHTML = '⚡ 実測落雷を待機中。ランダムな落雷や架空の地点は表示しないよ。<br>地図をクリックすると観測点を設定できるよ。';
+      return;
+    }
+    const distKm = haversineKm(strikeLat, strikeLon, measureLat, measureLon);
+    const soundSpeedKmPerSec = (343 + windSpeed) / 1000;
+    const arrivalSec = distKm / soundSpeedKmPerSec;
+    const factor = getEffectiveFactor();
+
+    let loudness = '聞こえない（可聴限界外）';
+    if (distKm <= 3.0 * factor) loudness = '爆音・地響きレベル（90〜120 dB）';
+    else if (distKm <= 10.0 * factor) loudness = 'まともにハッキリ聞こえる（60〜90 dB）';
+    else if (distKm <= maxDistKm * factor) loudness = '遠雷としてゴロゴロ聞こえる（35〜60 dB）';
+
+    document.getElementById('statusInfo').innerHTML = `
+      <b>⚡ 最新の観測落雷:</b> ${strikePlaceName}<br>
+      <b>🕒 発生時刻:</b> ${strikeWallClockStr}<br>
+      <b>📍 観測点距離:</b> ${distKm.toFixed(2)} km (音到達: <b>+${arrivalSec.toFixed(1)}秒後</b>)<br>
+      <b>🔊 聞こえ方判定:</b> ${loudness}<br>
+      <small>※雷鳴の波面は観測時刻を基準にした概算表示。落雷位置は検知ネットワークの推定値。</small>
+    `;
+  }
+
+  // Camera transform: rotate the whole map and compress its vertical axis for a lightweight 3D-like view.
+  function applyViewTransform() {
+    const cx = canvas.width / 2, cy = canvas.height / 2;
+    const r = viewBearing * Math.PI / 180;
+    const c = Math.cos(r), sn = Math.sin(r), pitchScale = Math.max(0.48, Math.cos(viewPitch * Math.PI / 180));
+    ctx.translate(cx, cy);
+    ctx.transform(c, sn * pitchScale, -sn, c * pitchScale, 0, 0);
+    ctx.translate(-cx, -cy);
+  }
+  function screenToMapPoint(clientX, clientY) {
+    const sx = clientX * (canvas.width / window.innerWidth);
+    const sy = clientY * (canvas.height / window.innerHeight);
+    const cx = canvas.width / 2, cy = canvas.height / 2;
+    const dx = sx - cx, dy = sy - cy;
+    const r = viewBearing * Math.PI / 180;
+    const c = Math.cos(r), sn = Math.sin(r), ps = Math.max(0.48, Math.cos(viewPitch * Math.PI / 180));
+    return { x: cx + c * dx + sn * dy / ps, y: cy - sn * dx + c * dy / ps };
+  }
+  function visibleGeoBounds() {
+    const corners = [[0,0],[canvas.width,0],[0,canvas.height],[canvas.width,canvas.height]];
+    const geo = corners.map(([x,y]) => {
+      const p = screenToMapPoint(x, y);
+      return screenToLatLon(p.x, p.y);
+    });
+    return {
+      minLat: Math.min(...geo.map(p=>p.lat)), maxLat: Math.max(...geo.map(p=>p.lat)),
+      minLon: Math.min(...geo.map(p=>p.lon)), maxLon: Math.max(...geo.map(p=>p.lon))
+    };
+  }
+  function setCenterKeeping(anchor, mapPoint, newZoom) {
+    zoom = Math.max(5, Math.min(18, newZoom));
+    const scale = 256 * Math.pow(2, zoom);
+    const ax = (anchor.lon + 180) / 360 * scale;
+    const ar = anchor.lat * Math.PI / 180;
+    const ay = (1 - Math.log(Math.tan(ar) + 1 / Math.cos(ar)) / Math.PI) / 2 * scale;
+    const cx = ax - (mapPoint.x - canvas.width / 2);
+    const cy = ay - (mapPoint.y - canvas.height / 2);
+    centerLon = cx / scale * 360 - 180;
+    const n = Math.PI - 2 * Math.PI * cy / scale;
+    centerLat = 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  }
+
+  // Main animation loop
+  function animate(now) {
+    document.getElementById('liveClock').textContent = formatTime(new Date());
+
+    const elapsedSec = (now - strikeEpochMs) / 1000;
+    ctx.save();
+    applyViewTransform();
+    drawVectorBaseMap();
+    if (radar3DEnabled && radarEnabled) drawRadar3DLayer();
+    else drawRadarLayer();
+    drawThunderZones(elapsedSec);
+    drawObservedStrikes();
+    ctx.restore();
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
+  updateStatusPanel();
+
+  // Map interactions: one finger/mouse pans; two fingers pinch-zoom around their midpoint.
+  const activePointers = new Map();
+  let lastSinglePoint = null;
+  let lastPinchDistance = 0;
+  let movedDistance = 0;
+  let gestureStartPoint = null;
+  let gestureStartTime = 0;
+  function pointerPoint(e) { return screenToMapPoint(e.clientX, e.clientY); }
+  function getPinchState() {
+    const pts = [...activePointers.values()];
+    if (pts.length < 2) return null;
+    const a = pts[0], b = pts[1];
+    return { mid: { x:(a.x+b.x)/2, y:(a.y+b.y)/2 }, distance: Math.hypot(a.clientX-b.clientX, a.clientY-b.clientY) };
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    const mp = pointerPoint(e);
+    activePointers.set(e.pointerId, { ...mp, clientX:e.clientX, clientY:e.clientY });
+    if (activePointers.size === 1) {
+      lastSinglePoint = mp; gestureStartPoint = mp; gestureStartTime = performance.now(); movedDistance = 0;
+    } else if (activePointers.size === 2) {
+      const pinch = getPinchState(); lastPinchDistance = pinch.distance; lastSinglePoint = null; movedDistance = 100;
+    }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    const old = activePointers.get(e.pointerId);
+    const mp = pointerPoint(e);
+    activePointers.set(e.pointerId, { ...mp, clientX:e.clientX, clientY:e.clientY });
+    if (activePointers.size >= 2) {
+      const pinch = getPinchState();
+      if (pinch && lastPinchDistance > 0 && pinch.distance > 0) {
+        const anchor = screenToLatLon(pinch.mid.x, pinch.mid.y);
+        const factor = pinch.distance / lastPinchDistance;
+        setCenterKeeping(anchor, pinch.mid, zoom + Math.log2(factor));
+        for (const [id, point] of activePointers) {
+          const updated = screenToMapPoint(point.clientX, point.clientY);
+          activePointers.set(id, { ...point, ...updated });
+        }
+      }
+      if (pinch) lastPinchDistance = pinch.distance;
+      return;
+    }
+    if (lastSinglePoint) {
+      const dx = mp.x - lastSinglePoint.x, dy = mp.y - lastSinglePoint.y;
+      movedDistance += Math.hypot(e.clientX-old.clientX, e.clientY-old.clientY);
+      const scale = 256 * Math.pow(2, zoom);
+      centerLon -= dx / scale * 360;
+      const cRad = centerLat * Math.PI / 180;
+      const cy = (1 - Math.log(Math.tan(cRad) + 1 / Math.cos(cRad)) / Math.PI) / 2 * scale - dy;
+      const n = Math.PI - 2 * Math.PI * cy / scale;
+      centerLat = 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+      lastSinglePoint = mp;
+    }
+  });
+  function finishPointer(e) {
+    if (!activePointers.has(e.pointerId)) return;
+    const wasSingle = activePointers.size === 1;
+    const mp = pointerPoint(e);
+    if (wasSingle && movedDistance < 7 && performance.now()-gestureStartTime < 500) {
+      const pos = screenToLatLon(mp.x, mp.y);
+      measureLat = pos.lat; measureLon = pos.lon; hasMeasurePoint = true; updateStatusPanel();
+    }
+    activePointers.delete(e.pointerId);
+    if (activePointers.size === 1) {
+      const remaining = [...activePointers.values()][0];
+      lastSinglePoint = screenToMapPoint(remaining.clientX, remaining.clientY); lastPinchDistance = 0;
+      movedDistance = 100;
+    } else if (activePointers.size === 0) { lastSinglePoint = null; lastPinchDistance = 0; }
+  }
+  canvas.addEventListener('pointerup', finishPointer);
+  canvas.addEventListener('pointercancel', (e) => { activePointers.delete(e.pointerId); lastSinglePoint=null; lastPinchDistance=0; });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const mp = screenToMapPoint(e.clientX, e.clientY);
+    const anchor = screenToLatLon(mp.x, mp.y);
+    setCenterKeeping(anchor, mp, zoom + (e.deltaY < 0 ? 0.5 : -0.5));
+    updateMapBadge();
+  }, { passive: false });
+  function updateMapBadge() {
+    const styleName = baseMapStyle === 'photo' ? '航空写真' : baseMapStyle === 'standard' ? '標準地図' : '淡色地図';
+    document.getElementById('coordBadge').textContent = `GSI ${styleName} / Zoom ${zoom.toFixed(1)} / 傾き ${viewPitch}°`;
+  }
+
+  document.getElementById('baseMapSelect').addEventListener('change', (e) => {
+    baseMapStyle = e.target.value;
+    document.getElementById('baseMapLabel').textContent = e.target.selectedOptions[0].textContent;
+    if (baseMapStyle === 'photo' && zoom < 14) zoom = 14;
+    updateMapBadge();
+  });
+  document.getElementById('pitchSlider').addEventListener('input', (e) => {
+    viewPitch = Number(e.target.value);
+    document.getElementById('pitchVal').textContent = `${viewPitch}°`; updateMapBadge();
+  });
+  document.getElementById('bearingSlider').addEventListener('input', (e) => {
+    viewBearing = Number(e.target.value);
+    document.getElementById('bearingVal').textContent = `${viewBearing}°`; updateMapBadge();
+  });
+
+  // Panel visibility and device geolocation
+  const setPanelsVisible = (visible) => {
+    document.body.classList.toggle('panels-hidden', !visible);
+    document.getElementById('panelToggleBtn').textContent = visible ? '☰ パネルを隠す' : '☰ パネルを表示';
+  };
+  document.getElementById('panelToggleBtn').addEventListener('click', () => setPanelsVisible(false));
+  document.getElementById('reopenPanelsBtn').addEventListener('click', () => setPanelsVisible(true));
+
+  document.getElementById('locateBtn').addEventListener('click', () => {
+    const btn = document.getElementById('locateBtn');
+    if (!navigator.geolocation) {
+      alert('このブラウザでは位置情報APIが使えないみたい。Braveを最新版にして試してね。');
+      return;
+    }
+    if (!window.isSecureContext) {
+      alert('GPSを使うにはHTTPSのURLから開く必要があるよ。ダウンロードしたHTML(file://)ではなく、GitHub Pagesの https://... から開いてね。');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'GPS取得中…';
+    const options = { enableHighAccuracy: true, timeout: 25000, maximumAge: 0 };
+    navigator.geolocation.getCurrentPosition((pos) => {
+      centerLat = pos.coords.latitude;
+      centerLon = pos.coords.longitude;
+      measureLat = centerLat;
+      measureLon = centerLon;
+      hasMeasurePoint = true;
+      zoom = Math.max(zoom, 15);
+      document.getElementById('addressInput').value = `現在地 (${centerLat.toFixed(5)}, ${centerLon.toFixed(5)})`;
+      btn.disabled = false;
+      btn.textContent = '◎ 現在地';
+      updateStatusPanel();
+      if (typeof renderMap === 'function') renderMap();
+      alert(`現在地を取得したよ！\n緯度: ${centerLat.toFixed(5)}\n経度: ${centerLon.toFixed(5)}\n精度: 約${Math.round(pos.coords.accuracy)}m`);
+    }, (err) => {
+      btn.disabled = false;
+      btn.textContent = '◎ 現在地';
+      const messages = {
+        1: '位置情報が拒否されたよ。Braveのサイト設定とAndroidのアプリ権限で、このサイトの位置情報を許可してね。',
+        2: '端末から現在地を取得できなかったよ。GPSをONにして、屋外や窓際でもう一度試してね。',
+        3: 'GPS取得がタイムアウトしたよ。少し待ってからもう一度押してね。'
+      };
+      alert((messages[err.code] || '現在地を取得できなかったよ。') + (err.message ? `\n詳細: ${err.message}` : ''));
+    }, options);
+  });
+
+  // UI Event Bindings
+  document.getElementById('tileOverlay').addEventListener('change', (e) => { useTileOverlay = e.target.checked; });
+
+  document.getElementById('maxDistSlider').addEventListener('input', (e) => {
+    maxDistKm = parseFloat(e.target.value);
+    document.getElementById('maxDistVal').textContent = `${maxDistKm.toFixed(1)} km`;
+    updateStatusPanel();
+  });
+
+  document.getElementById('windSlider').addEventListener('input', (e) => {
+    windSpeed = parseInt(e.target.value, 10);
+    const dir = windSpeed > 0 ? '東向き追い風' : windSpeed < 0 ? '西向き向かい風' : '無風';
+    document.getElementById('windVal').textContent = `${windSpeed} m/s (${dir})`;
+    updateStatusPanel();
+  });
+
+  document.getElementById('urbanAtten').addEventListener('change', (e) => { urbanAtten = e.target.checked; updateStatusPanel(); });
+  document.getElementById('indoorAtten').addEventListener('change', (e) => { indoorAtten = e.target.checked; updateStatusPanel(); });
+
+  document.getElementById('radarToggle').addEventListener('change', (e) => setRadarEnabled(e.target.checked));
+  document.getElementById('radarOpacity').addEventListener('input', (e) => {
+    radarOpacity = Number(e.target.value) / 100;
+    document.getElementById('radarOpacityVal').textContent = `${e.target.value}%`;
+  });
+  document.getElementById('radarRefreshBtn').addEventListener('click', refreshRadar);
+  document.getElementById('radar3DToggle').addEventListener('change', (e) => {
+    radar3DEnabled = e.target.checked;
+    const status = document.getElementById('radarStatus');
+    if (radar3DEnabled) {
+      status.textContent = '3D表示中。降水の相対的な強さを高さで表現しているよ（高さはmm/hの実測値ではありません）。';
+    } else if (radarEnabled && radarValidTime) {
+      status.textContent = `2Dレーダー表示中。対象時刻 ${formatJmaTime(radarValidTime)}`;
+    }
+  });
+  document.getElementById('radarHeight').addEventListener('input', (e) => {
+    radar3DHeight = Number(e.target.value);
+    document.getElementById('radarHeightVal').textContent = `${radar3DHeight.toFixed(1)}x`;
+  });
+
+  // One viewport-filtered live connection. Re-send bounds periodically so panning/zooming follows the map.
+  connectLightningFeed();
+  window.setInterval(() => subscribeLightningViewport(), 12000);
+  window.addEventListener('online', connectLightningFeed);
+
+  // Refresh every five minutes while the page is open. The radar layer is
+  // optional and failures never interrupt the canvas map or sound-wave view.
+  radarRefreshTimer = window.setInterval(() => {
+    if (radarEnabled) refreshRadar();
+  }, 5 * 60 * 1000);
+
+  document.getElementById('zoomInBtn').addEventListener('click', () => {
+    zoom = Math.min(18, zoom + 0.7);
+    document.getElementById('coordBadge').textContent = `GSI ${baseMapStyle} / Zoom: ${zoom.toFixed(1)}`;
+  });
+  document.getElementById('zoomOutBtn').addEventListener('click', () => {
+    zoom = Math.max(5, zoom - 0.7);
+    document.getElementById('coordBadge').textContent = `GSI ${baseMapStyle} / Zoom: ${zoom.toFixed(1)}`;
+  });
+
+  document.querySelectorAll('.preset-grid button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const lat = parseFloat(btn.dataset.lat);
+      const lon = parseFloat(btn.dataset.lon);
+      const name = btn.dataset.name;
+      centerLat = lat;
+      centerLon = lon;
+      document.getElementById('addressInput').value = name;
+    });
+  });
+
+  // Address Search (GSI Japan Address API + Built-in fallback)
+  async function performSearch() {
+    const q = document.getElementById('addressInput').value.trim();
+    const resultsDiv = document.getElementById('searchResults');
+    if (!q) return;
+
+    // Check built-in landmarks first for instant offline match
+    const localMatches = landmarks.filter(l => l.name.includes(q) || q.includes(l.name.split(' ')[0]));
+
+    try {
+      const res = await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      resultsDiv.innerHTML = '';
+
+      const combined = [];
+      if (Array.isArray(data)) {
+        data.slice(0, 6).forEach(item => {
+          combined.push({
+            name: item.properties.title,
+            lon: item.geometry.coordinates[0],
+            lat: item.geometry.coordinates[1]
+          });
+        });
+      }
+      localMatches.forEach(m => combined.push({ name: m.name, lat: m.lat, lon: m.lon }));
+
+      if (combined.length === 0) {
+        resultsDiv.innerHTML = '<div class="result-item">該当する住所が見つかりませんでした</div>';
+        resultsDiv.style.display = 'block';
+        return;
+      }
+
+      if (combined.length === 1) {
+        const hit = combined[0];
+        centerLat = hit.lat; centerLon = hit.lon;
+        resultsDiv.style.display = 'none';
+        return;
+      }
+
+      combined.forEach(hit => {
+        const div = document.createElement('div');
+        div.className = 'result-item';
+        div.textContent = hit.name;
+        div.onclick = () => {
+          centerLat = hit.lat; centerLon = hit.lon;
+          document.getElementById('addressInput').value = hit.name;
+            resultsDiv.style.display = 'none';
+        };
+        resultsDiv.appendChild(div);
+      });
+      resultsDiv.style.display = 'block';
+    } catch (err) {
+      if (localMatches.length > 0) {
+        const hit = localMatches[0];
+        centerLat = hit.lat; centerLon = hit.lon;
+      } else {
+        alert('オフライン環境のため外部住所検索に接続できません。プリセットボタンまたは地図クリックで地点を指定してください。');
+      }
+    }
+  }
+
+  document.getElementById('searchBtn').addEventListener('click', performSearch);
+  document.getElementById('addressInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') performSearch();
+  });
+})();
+</script>
+</body>
+</html>
