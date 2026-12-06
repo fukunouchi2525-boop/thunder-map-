@@ -1172,13 +1172,13 @@
   function animate(now) {
     let saved = false;
     try {
-      if (lightningDisplayMode === 'all' && now - lastAllModeRenderAt < ALL_MODE_FRAME_INTERVAL_MS) {
-        requestAnimationFrame(animate);
-        return;
-      }
-      if (lightningDisplayMode === 'all') lastAllModeRenderAt = now;
+      const skipAllModeFrame =
+        lightningDisplayMode === 'all' &&
+        now - lastAllModeRenderAt < ALL_MODE_FRAME_INTERVAL_MS;
 
-      const elapsedSec = (now - strikeEpochMs) / 1000;
+      if (!skipAllModeFrame) {
+        if (lightningDisplayMode === 'all') lastAllModeRenderAt = now;
+        const elapsedSec = (now - strikeEpochMs) / 1000;
       ctx.save();
       saved = true;
       applyViewTransform();
@@ -1223,6 +1223,7 @@
         // 21-30: retained as data only. All off-screen strikes are also data-only.
         // 21-30 and all off-screen strikes are hidden, but remain in the 30-record store
         // and still receive the light/sound arrival simulation scheduled on ingestion.
+        }
       }
     } catch (err) {
       // Keep the clock, controls and next render alive if one frame has bad data.
