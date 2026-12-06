@@ -720,11 +720,11 @@
     }
   }
 
-  function drawObservedStrikes() {
+  function drawObservedStrikes(strikesToDraw = null) {
     const now = Date.now();
-    const visibleStrikes = lightningDisplayMode === 'single'
+    const visibleStrikes = strikesToDraw || (lightningDisplayMode === 'single'
       ? (observedStrikes.length ? [observedStrikes.reduce((a, b) => a.time >= b.time ? a : b)] : [])
-      : observedStrikes;
+      : observedStrikes);
     for (const strike of visibleStrikes) {
       const age = now - strike.time;
       if (age > 10 * 60 * 1000) continue;
@@ -1153,14 +1153,16 @@
   updateLiveClock();
   window.setInterval(updateLiveClock, 50);
 
-  // Main animation loop. In all-strikes mode, cap expensive animated wave layers.
+  // In all-strikes mode, split the newest detections into three lightweight tiers.
   let lastAllModeRenderAt = 0;
-  const MAX_SIMULTANEOUS_WAVES = 6;
-  const ALL_MODE_FRAME_INTERVAL_MS = 50; // 20 FPS on mobile to reduce Canvas/GPU load.
+  const ALL_MODE_ANIMATED_COUNT = 10;
+  const ALL_MODE_STATIC_COUNT = 10;
+  const ALL_MODE_FRAME_INTERVAL_MS = 50; // Cap all-mode rendering at 20 FPS on mobile.
   function animate(now) {
     let saved = false;
     try {
       if (lightningDisplayMode === 'all' && now - lastAllModeRenderAt < ALL_MODE_FRAME_INTERVAL_MS) {
+        requestAnimationFrame(animate);
         return;
       }
       if (lightningDisplayMode === 'all') lastAllModeRenderAt = now;
@@ -1177,22 +1179,32 @@
       }
       if (lightningDisplayMode === 'single') {
         if (hasObservedStrike) drawThunderZones(elapsedSec);
+        drawObservedStrikes();
       } else {
         const nowMs = Date.now();
         const waveLifetimeSec = (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8;
-        const activeWaves = observedStrikes
+        const newestStrikes = observedStrikes
           .filter(strike => Number.isFinite(strike.lat) && Number.isFinite(strike.lon))
-          .map(strike => ({ strike, ageSec: Math.max(0, (nowMs - strike.time) / 1000) }))
-          .filter(item => item.ageSec <= waveLifetimeSec)
-          .sort((a, b) => b.strike.time - a.strike.time)
-          .slice(0, MAX_SIMULTANEOUS_WAVES);
+          .sort((a, b) => b.time - a.time)
+          .slice(0, 30);
 
-        // All lightning markers remain visible; only the newest six get full wave effects.
-        for (const item of activeWaves) {
-          drawThunderZones(item.ageSec, item.strike);
+        // 1-10: full animated effects.
+        const animatedStrikes = newestStrikes.slice(0, ALL_MODE_ANIMATED_COUNT);
+        for (const strike of animatedStrikes) {
+          const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
+          if (ageSec <= waveLifetimeSec) drawThunderZones(ageSec, strike);
         }
+
+        // 11-20: static lightning markers only, no wave/zone drawing.
+        const staticStrikes = newestStrikes.slice(
+          ALL_MODE_ANIMATED_COUNT,
+          ALL_MODE_ANIMATED_COUNT + ALL_MODE_STATIC_COUNT
+        );
+        drawObservedStrikes(staticStrikes);
+
+        // 21-30: retained in observedStrikes but intentionally not drawn.
+        // Older records are also retained by the existing bounded history buffer.
       }
-      drawObservedStrikes();
     } catch (err) {
       // Keep the clock, controls and next render alive if one frame has bad data.
       console.error('[Thunder Map] Canvas render error:', err);
