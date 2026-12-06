@@ -1153,10 +1153,18 @@
   updateLiveClock();
   window.setInterval(updateLiveClock, 50);
 
-  // Main animation loop. A single bad Canvas draw must never kill map updates.
+  // Main animation loop. In all-strikes mode, cap expensive animated wave layers.
+  let lastAllModeRenderAt = 0;
+  const MAX_SIMULTANEOUS_WAVES = 6;
+  const ALL_MODE_FRAME_INTERVAL_MS = 50; // 20 FPS on mobile to reduce Canvas/GPU load.
   function animate(now) {
     let saved = false;
     try {
+      if (lightningDisplayMode === 'all' && now - lastAllModeRenderAt < ALL_MODE_FRAME_INTERVAL_MS) {
+        return;
+      }
+      if (lightningDisplayMode === 'all') lastAllModeRenderAt = now;
+
       const elapsedSec = (now - strikeEpochMs) / 1000;
       ctx.save();
       saved = true;
@@ -1171,12 +1179,17 @@
         if (hasObservedStrike) drawThunderZones(elapsedSec);
       } else {
         const nowMs = Date.now();
-        for (const strike of observedStrikes) {
-          if (!Number.isFinite(strike.lat) || !Number.isFinite(strike.lon)) continue;
-          const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
-          if (ageSec <= (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8) {
-            drawThunderZones(ageSec, strike);
-          }
+        const waveLifetimeSec = (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8;
+        const activeWaves = observedStrikes
+          .filter(strike => Number.isFinite(strike.lat) && Number.isFinite(strike.lon))
+          .map(strike => ({ strike, ageSec: Math.max(0, (nowMs - strike.time) / 1000) }))
+          .filter(item => item.ageSec <= waveLifetimeSec)
+          .sort((a, b) => b.strike.time - a.strike.time)
+          .slice(0, MAX_SIMULTANEOUS_WAVES);
+
+        // All lightning markers remain visible; only the newest six get full wave effects.
+        for (const item of activeWaves) {
+          drawThunderZones(item.ageSec, item.strike);
         }
       }
       drawObservedStrikes();
