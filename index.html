@@ -773,9 +773,10 @@
       : observedStrikes);
     for (const strike of visibleStrikes) {
       const age = now - strike.time;
-      if (age > 10 * 60 * 1000) continue;
+      const isLocked = lockedStrikes.has(strike.id);
+      if (age > 10 * 60 * 1000 && !isLocked) continue;
       const pt = latLonToScreen(strike.lat, strike.lon);
-      if (pt.x < -30 || pt.x > canvas.width + 30 || pt.y < -30 || pt.y > canvas.height + 30) continue;
+      if (!isLocked && (pt.x < -30 || pt.x > canvas.width + 30 || pt.y < -30 || pt.y > canvas.height + 30)) continue;
       const alpha = Math.max(0.25, 1 - age / (10 * 60 * 1000));
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -783,7 +784,8 @@
       ctx.shadowBlur = 14;
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, age < 15000 ? 7 : 4.5, 0, Math.PI * 2);
+      const pulse = isLocked ? 8 + 2 * Math.sin(Date.now() / 260) : (age < 15000 ? 7 : 4.5);
+      ctx.arc(pt.x, pt.y, pulse, 0, Math.PI * 2);
       ctx.fill();
       ctx.shadowBlur = 0;
       ctx.font = 'bold 17px sans-serif';
@@ -1341,7 +1343,7 @@
         // Locked strikes bypass age, viewport and display-mode limits.
         const pinned = [...lockedStrikes.values()];
         for (const strike of pinned) {
-          const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
+          const ageSec = Math.max(0, (Date.now() - strike.time) / 1000);
           drawThunderZones(ageSec, strike);
         }
         drawObservedStrikes(pinned);
