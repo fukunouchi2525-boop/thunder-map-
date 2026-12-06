@@ -1164,10 +1164,10 @@
   updateLiveClock();
   window.setInterval(updateLiveClock, 50);
 
-  // All-strikes mode: newest 10 animated, next 10 static, final 10 data-only.
+  // All-strikes mode: newest 20 animated, final 10 data-only.
   let lastAllModeRenderAt = 0;
-  const ALL_MODE_ANIMATED_COUNT = 10;
-  const ALL_MODE_STATIC_COUNT = 10;
+  const ALL_MODE_ANIMATED_COUNT = 20;
+  const ALL_MODE_STATIC_COUNT = 0;
   const ALL_MODE_FRAME_INTERVAL_MS = 50; // Cap all-mode rendering at 20 FPS on mobile.
   function animate(now) {
     let saved = false;
@@ -1206,14 +1206,14 @@
           })
           .sort((a, b) => b.time - a.time);
 
-        // 1-10: animated wave/flash effects.
+        // 1-20: animated wave/flash effects.
         const animatedStrikes = inViewStrikes.slice(0, ALL_MODE_ANIMATED_COUNT);
         for (const strike of animatedStrikes) {
           const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
           if (ageSec <= waveLifetimeSec) drawThunderZones(ageSec, strike);
         }
 
-        // 11-20: static lightning markers only, with no wave or distance-zone effects.
+        // No static-only tier: ranks 1-20 are animated.
         const staticStrikes = inViewStrikes.slice(
           ALL_MODE_ANIMATED_COUNT,
           ALL_MODE_ANIMATED_COUNT + ALL_MODE_STATIC_COUNT
