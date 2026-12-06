@@ -208,6 +208,8 @@
     <div class="toggle-row"><span>遠隔雷鳴シミュレーション</span><input type="checkbox" id="remoteSimToggle" checked></div>
     <div class="toggle-row"><span>🔊 到達時に雷鳴を再生</span><input type="checkbox" id="remoteSoundToggle" checked></div>
     <button id="enableAudioBtn" class="sub-btn" style="width:100%;margin-top:5px;">🔈 音声を有効化</button>
+    <button id="previewThunderBtn" class="sub-btn" style="width:100%;margin-top:5px;">▶ 雷鳴音声をプレビュー</button>
+    <div style="font-size:10px;color:#607f92;margin-top:4px;">実際の到達を待たずに、合成した雷鳴音を試聴できるよ。</div>
     <div id="remoteSimStatus" style="font-size:10px;color:#607f92;line-height:1.5;margin-top:7px;">位置情報を取得すると、現在地までの到達時刻をより正確に計算できるよ。気温取得待ち。</div>
   </div>
 
@@ -250,40 +252,6 @@
       <input type="range" id="bearingSlider" min="-180" max="180" step="1" value="0">
     </div>
     <div style="font-size:10px;color:#648397;line-height:1.4;">航空写真は国土地理院の全国最新写真。傾き・回転は地図全体を変形する疑似3D表示だよ。</div>
-  </div>
-
-  <div class="panel">
-    <div class="section-title">🌧️ 雨雲レーダー（気象庁・高解像度降水ナウキャスト）</div>
-    <div class="toggle-row">
-      <span>雨雲レイヤーを表示</span>
-      <input type="checkbox" id="radarToggle">
-    </div>
-    <div class="slider-row">
-      <div class="slider-label"><span>レーダー透過度</span><span id="radarOpacityVal">65%</span></div>
-      <input type="range" id="radarOpacity" min="10" max="100" step="5" value="65">
-    </div>
-    <div class="toggle-row">
-      <span>🧊 降水強度を3D柱状表示</span>
-      <input type="checkbox" id="radar3DToggle" checked>
-    </div>
-    <div class="slider-row">
-      <div class="slider-label"><span>3D高さ倍率</span><span id="radarHeightVal">2.0x</span></div>
-      <input type="range" id="radarHeight" min="0.5" max="4" step="0.1" value="2.0">
-    </div>
-    <div style="display:flex;gap:6px;align-items:center;">
-      <button class="sub-btn" id="radarRefreshBtn">↻ レーダー更新</button>
-      <span id="radarTime" style="font-size:10px;color:#49677a;">未取得</span>
-    </div>
-    <div id="radarStatus" style="font-size:10px;color:#607f92;margin-top:6px;line-height:1.45;">
-      OFF。ONにすると最新の実況タイルを取得するよ。
-    </div>
-    <div class="legend-item" style="margin-top:7px;">
-      <span class="dot" style="background:linear-gradient(90deg,#9be7ff,#38bdf8,#22c55e,#facc15,#f97316,#ef4444);width:34px;border-radius:4px;"></span>
-      <span>弱い雨 → 強い雨（色＋3Dの高さで相対表示）</span>
-    </div>
-    <div style="font-size:10px;color:#607f92;margin-top:4px;">
-      3Dの高さはタイル色から推定した相対強度で、降水量(mm/h)の数値換算ではありません。タイル仕様変更・通信制限時は表示されない場合があります。
-    </div>
   </div>
 
   <div class="panel">
@@ -445,19 +413,8 @@
     { lat: 43.0687, lon: 141.3508, name: '札幌駅', type: 'station' }
   ];
 
-  // Tile caches (GSI standard tiles and JMA nowcast radar tiles)
+  // GSI base-map tile cache.
   const tileCache = new Map();
-  const radarTileCache = new Map();
-  let radarEnabled = false;
-  let radarOpacity = 0.65;
-  let radar3DEnabled = true;
-  let radar3DHeight = 2.0;
-  let radarBaseTime = null;
-  let radarValidTime = null;
-  let radarLastUpdated = null;
-  let radarLoading = false;
-  let radarError = "";
-  let radarRefreshTimer = null;
 
   function lon2tileX(lon, z) {
     return ((lon + 180) / 360) * Math.pow(2, z);
@@ -936,231 +893,6 @@
     }
   }
 
-  function radarTileUrl(z, x, y) {
-    if (!radarBaseTime || !radarValidTime) return null;
-    return `https://www.jma.go.jp/bosai/jmatile/data/nowc/${radarBaseTime}/none/${radarValidTime}/surf/hrpns/${z}/${x}/${y}.png`;
-  }
-
-  function getVisibleRadarTiles() {
-    const zInt = Math.max(4, Math.min(10, Math.round(Math.round(zoom) / 2) * 2));
-    const bounds = visibleGeoBounds();
-    const topLeft = { lat: bounds.maxLat, lon: bounds.minLon };
-    const botRight = { lat: bounds.minLat, lon: bounds.maxLon };
-    const minX = Math.max(0, Math.floor(lon2tileX(topLeft.lon, zInt)));
-    const maxX = Math.min(Math.pow(2, zInt) - 1, Math.floor(lon2tileX(botRight.lon, zInt)));
-    const minY = Math.max(0, Math.floor(lat2tileY(topLeft.lat, zInt)));
-    const maxY = Math.min(Math.pow(2, zInt) - 1, Math.floor(lat2tileY(botRight.lat, zInt)));
-    const tiles = [];
-    for (let x = minX; x <= maxX; x++) for (let y = minY; y <= maxY; y++) tiles.push({ z: zInt, x, y });
-    return tiles;
-  }
-
-  function getRadarTileEntry(z, x, y) {
-    const key = `${radarBaseTime}/${radarValidTime}/${z}/${x}/${y}`;
-    let entry = radarTileCache.get(key);
-    if (!entry) {
-      const img = new Image();
-      entry = { img, loaded: false, failed: false, pixels: null, pixelFailed: false };
-      img.crossOrigin = 'anonymous';
-      img.onload = () => { entry.loaded = true; };
-      img.onerror = () => { entry.failed = true; };
-      img.src = radarTileUrl(z, x, y);
-      radarTileCache.set(key, entry);
-      if (radarTileCache.size > 240) {
-        const firstKey = radarTileCache.keys().next().value;
-        if (firstKey !== key) radarTileCache.delete(firstKey);
-      }
-    }
-    return entry;
-  }
-
-  function getRadarPixelGrid(entry, divisions = 32) {
-    if (entry.pixels || entry.pixelFailed || !entry.loaded) return entry.pixels;
-    try {
-      const sampleCanvas = document.createElement('canvas');
-      sampleCanvas.width = 256;
-      sampleCanvas.height = 256;
-      const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
-      sampleCtx.drawImage(entry.img, 0, 0, 256, 256);
-      const raw = sampleCtx.getImageData(0, 0, 256, 256).data;
-      const grid = new Array(divisions * divisions);
-      for (let gy = 0; gy < divisions; gy++) {
-        for (let gx = 0; gx < divisions; gx++) {
-          const sx = Math.min(255, Math.floor((gx + 0.5) * 256 / divisions));
-          const sy = Math.min(255, Math.floor((gy + 0.5) * 256 / divisions));
-          const i = (sy * 256 + sx) * 4;
-          const r = raw[i], g = raw[i + 1], b = raw[i + 2], a = raw[i + 3];
-          if (a < 24) { grid[gy * divisions + gx] = 0; continue; }
-          // Convert the JMA palette hue into a relative display height.
-          // This is a visual intensity index, not a calibrated mm/h measurement.
-          const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-          let hue = 0;
-          if (d > 0) {
-            if (max === r) hue = 60 * (((g - b) / d) % 6);
-            else if (max === g) hue = 60 * ((b - r) / d + 2);
-            else hue = 60 * ((r - g) / d + 4);
-          }
-          if (hue < 0) hue += 360;
-          const sat = max === 0 ? 0 : d / max;
-          if (sat < 0.16 && max < 225) { grid[gy * divisions + gx] = 0; continue; }
-          let strength;
-          if (hue >= 175 && hue <= 260) strength = 0.22;
-          else if (hue >= 85 && hue < 175) strength = 0.42;
-          else if (hue >= 42 && hue < 85) strength = 0.62;
-          else if (hue >= 15 && hue < 42) strength = 0.82;
-          else strength = 1.0;
-          strength *= Math.max(0.35, Math.min(1, a / 255));
-          grid[gy * divisions + gx] = strength;
-        }
-      }
-      entry.pixels = grid;
-      return grid;
-    } catch (e) {
-      entry.pixelFailed = true;
-      return null;
-    }
-  }
-
-  function drawRadarLayer() {
-    if (!radarEnabled || !radarBaseTime || !radarValidTime) return;
-    const tiles = getVisibleRadarTiles();
-    ctx.save();
-    ctx.globalAlpha = radarOpacity;
-    for (const tile of tiles) {
-      const entry = getRadarTileEntry(tile.z, tile.x, tile.y);
-      if (!entry.loaded) continue;
-      const nw = latLonToScreen(tileY2lat(tile.y, tile.z), tileX2lon(tile.x, tile.z));
-      const se = latLonToScreen(tileY2lat(tile.y + 1, tile.z), tileX2lon(tile.x + 1, tile.z));
-      try { ctx.drawImage(entry.img, nw.x, nw.y, se.x - nw.x + 0.6, se.y - nw.y + 0.6); } catch (e) {}
-    }
-    ctx.restore();
-  }
-
-  function drawRadar3DLayer() {
-    if (!radarEnabled || !radar3DEnabled || !radarBaseTime || !radarValidTime) return;
-    const tiles = getVisibleRadarTiles();
-    const divisions = 28;
-    let pixelAccessFailed = false;
-    ctx.save();
-    for (const tile of tiles) {
-      const entry = getRadarTileEntry(tile.z, tile.x, tile.y);
-      if (!entry.loaded) continue;
-      const grid = getRadarPixelGrid(entry, divisions);
-      if (!grid) { pixelAccessFailed = true; continue; }
-      const nw = latLonToScreen(tileY2lat(tile.y, tile.z), tileX2lon(tile.x, tile.z));
-      const se = latLonToScreen(tileY2lat(tile.y + 1, tile.z), tileX2lon(tile.x + 1, tile.z));
-      const tileW = (se.x - nw.x) / divisions;
-      const tileH = (se.y - nw.y) / divisions;
-      const sideX = Math.max(1.2, tileW * 0.22);
-      const sideY = Math.max(1.2, tileH * 0.22);
-      for (let gy = 0; gy < divisions; gy++) {
-        for (let gx = 0; gx < divisions; gx++) {
-          const strength = grid[gy * divisions + gx];
-          if (strength <= 0.05) continue;
-          const x = nw.x + gx * tileW;
-          const y = nw.y + gy * tileH;
-          const h = (4 + strength * 42) * radar3DHeight;
-          let topColor, sideColor, frontColor;
-          if (strength < 0.32) { topColor = '#67e8f9'; sideColor = '#0e7490'; frontColor = '#0891b2'; }
-          else if (strength < 0.52) { topColor = '#86efac'; sideColor = '#15803d'; frontColor = '#16a34a'; }
-          else if (strength < 0.72) { topColor = '#fde047'; sideColor = '#a16207'; frontColor = '#ca8a04'; }
-          else if (strength < 0.9) { topColor = '#fdba74'; sideColor = '#c2410c'; frontColor = '#ea580c'; }
-          else { topColor = '#fca5a5'; sideColor = '#991b1b'; frontColor = '#dc2626'; }
-          const w = Math.max(1, tileW - 0.65);
-          const hh = Math.max(1, tileH - 0.65);
-          const bx = x + 0.3, by = y + 0.3;
-          const tx = bx, ty = by - h;
-          // Front wall: height is the vertical axis.
-          ctx.globalAlpha = radarOpacity * 0.88;
-          ctx.fillStyle = frontColor;
-          ctx.beginPath();
-          ctx.moveTo(bx, by); ctx.lineTo(bx + w, by);
-          ctx.lineTo(bx + w, ty); ctx.lineTo(bx, ty);
-          ctx.closePath(); ctx.fill();
-          // Right wall gives each rainfall cell a visible 3D depth.
-          ctx.fillStyle = sideColor;
-          ctx.beginPath();
-          ctx.moveTo(bx + w, by); ctx.lineTo(bx + w + sideX, by + sideY);
-          ctx.lineTo(bx + w + sideX, ty + sideY); ctx.lineTo(bx + w, ty);
-          ctx.closePath(); ctx.fill();
-          // Top face is offset diagonally, making the raised column read as a prism.
-          ctx.fillStyle = topColor;
-          ctx.beginPath();
-          ctx.moveTo(bx, ty); ctx.lineTo(bx + w, ty);
-          ctx.lineTo(bx + w + sideX, ty + sideY); ctx.lineTo(bx + sideX, ty + sideY);
-          ctx.closePath(); ctx.fill();
-          ctx.globalAlpha = radarOpacity * 0.72;
-          ctx.strokeStyle = 'rgba(255,255,255,0.34)';
-          ctx.lineWidth = 0.45;
-          ctx.stroke();
-        }
-      }
-    }
-    ctx.restore();
-    const status = document.getElementById('radarStatus');
-    if (pixelAccessFailed && !status.dataset.pixelWarning) {
-      status.dataset.pixelWarning = '1';
-      status.textContent = 'この環境では降水タイルの色データを読み取れないため、3D化できないよ。通常の2Dレーダーに切り替えるね。';
-      radar3DEnabled = false;
-      document.getElementById('radar3DToggle').checked = false;
-    }
-  }
-
-  function formatJmaTime(value) {
-    if (!value || !/^\d{14}$/.test(value)) return "時刻不明";
-    return `${value.slice(4,6)}/${value.slice(6,8)} ${value.slice(8,10)}:${value.slice(10,12)}`;
-  }
-
-  async function refreshRadar() {
-    if (radarLoading) return;
-    radarLoading = true;
-    const status = document.getElementById('radarStatus');
-    const timeLabel = document.getElementById('radarTime');
-    status.textContent = '気象庁の最新時刻一覧を取得中…';
-    try {
-      const url = `https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N1.json?_=${Date.now()}`;
-      const response = await fetch(url, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const list = await response.json();
-      const latest = Array.isArray(list)
-        ? list.find(item => Array.isArray(item.elements) && item.elements.includes('hrpns'))
-        : null;
-      if (!latest || !latest.basetime || !latest.validtime) throw new Error('最新時刻情報が見つかりません');
-      radarBaseTime = latest.basetime;
-      radarValidTime = latest.validtime;
-      radarLastUpdated = new Date();
-      radarError = "";
-      timeLabel.textContent = formatJmaTime(radarValidTime);
-      status.textContent = `実況データ取得済み。対象時刻 ${formatJmaTime(radarValidTime)}（5分更新目安）`;
-      // Clear old-time tiles so the new frame loads immediately.
-      for (const key of radarTileCache.keys()) {
-        if (!key.startsWith(`${radarBaseTime}/${radarValidTime}/`)) radarTileCache.delete(key);
-      }
-    } catch (error) {
-      radarError = error && error.message ? error.message : '取得失敗';
-      status.textContent = `レーダー取得不可: ${radarError}。地図・雷鳴範囲は通常どおり表示されるよ。`;
-      timeLabel.textContent = '取得失敗';
-    } finally {
-      radarLoading = false;
-    }
-  }
-
-  function setRadarEnabled(enabled) {
-    radarEnabled = enabled;
-    const status = document.getElementById('radarStatus');
-    if (enabled) {
-      if (radarBaseTime && radarValidTime) {
-        status.textContent = `3D降水柱を表示中。対象時刻 ${formatJmaTime(radarValidTime)}。雷マーカー・音波リングも重ねて表示するよ。`;
-      } else {
-        refreshRadar();
-      }
-    } else {
-      status.textContent = radarBaseTime
-        ? `OFF。最新取得 ${formatJmaTime(radarValidTime)}`
-        : 'OFF。ONにすると最新の実況タイルを取得するよ。';
-    }
-  }
-
   function drawThunderZones(elapsedSec, strike = null) {
     const target = strike || (hasObservedStrike ? { lat: strikeLat, lon: strikeLon } : null);
     if (!target) return;
@@ -1382,8 +1114,6 @@
     ctx.save();
     applyViewTransform();
     drawVectorBaseMap();
-    if (radar3DEnabled && radarEnabled) drawRadar3DLayer();
-    else drawRadarLayer();
     if (lightningDisplayMode === 'single') {
       if (hasObservedStrike) drawThunderZones(elapsedSec);
     } else {
@@ -1568,27 +1298,14 @@
   document.getElementById('urbanAtten').addEventListener('change', (e) => { urbanAtten = e.target.checked; updateStatusPanel(); });
   document.getElementById('indoorAtten').addEventListener('change', (e) => { indoorAtten = e.target.checked; updateStatusPanel(); });
 
-  document.getElementById('radarToggle').addEventListener('change', (e) => setRadarEnabled(e.target.checked));
-  document.getElementById('radarOpacity').addEventListener('input', (e) => {
-    radarOpacity = Number(e.target.value) / 100;
-    document.getElementById('radarOpacityVal').textContent = `${e.target.value}%`;
-  });
-  document.getElementById('radarRefreshBtn').addEventListener('click', refreshRadar);
-  document.getElementById('radar3DToggle').addEventListener('change', (e) => {
-    radar3DEnabled = e.target.checked;
-    const status = document.getElementById('radarStatus');
-    if (radar3DEnabled) {
-      status.textContent = '3D表示中。降水の相対的な強さを高さで表現しているよ（高さはmm/hの実測値ではありません）。';
-    } else if (radarEnabled && radarValidTime) {
-      status.textContent = `2Dレーダー表示中。対象時刻 ${formatJmaTime(radarValidTime)}`;
+  document.getElementById('enableAudioBtn').addEventListener('click', enableRemoteAudio);
+  document.getElementById('previewThunderBtn').addEventListener('click', async () => {
+    await enableRemoteAudio();
+    if (audioUnlocked) {
+      playSyntheticThunder(null, 30);
+      document.getElementById('remoteSimStatus').textContent = '雷鳴プレビュー再生中。実際の落雷音ではなく合成音だよ。';
     }
   });
-  document.getElementById('radarHeight').addEventListener('input', (e) => {
-    radar3DHeight = Number(e.target.value);
-    document.getElementById('radarHeightVal').textContent = `${radar3DHeight.toFixed(1)}x`;
-  });
-
-  document.getElementById('enableAudioBtn').addEventListener('click', enableRemoteAudio);
   document.getElementById('remoteSimToggle').addEventListener('change', (e) => {
     remoteSimulationEnabled = e.target.checked;
     document.getElementById('remoteSimStatus').textContent = remoteSimulationEnabled
@@ -1604,12 +1321,6 @@
   connectLightningFeed();
   window.setInterval(() => subscribeLightningViewport(), 12000);
   window.addEventListener('online', connectLightningFeed);
-
-  // Refresh every five minutes while the page is open. The radar layer is
-  // optional and failures never interrupt the canvas map or sound-wave view.
-  radarRefreshTimer = window.setInterval(() => {
-    if (radarEnabled) refreshRadar();
-  }, 5 * 60 * 1000);
 
   document.getElementById('zoomInBtn').addEventListener('click', () => {
     zoom = Math.min(18, zoom + 0.7);
