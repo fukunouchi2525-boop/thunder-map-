@@ -1137,9 +1137,17 @@
   document.getElementById('singleStrikeMode').addEventListener('click', () => setLightningDisplayMode('single'));
   document.getElementById('allStrikeMode').addEventListener('click', () => setLightningDisplayMode('all'));
 
+  // Keep the clock independent from map rendering/flash animation.
+  // If canvas rendering drops frames, the clock still refreshes from the system clock.
+  const liveClockEl = document.getElementById('liveClock');
+  function updateLiveClock() {
+    if (liveClockEl) liveClockEl.textContent = formatTime(new Date());
+  }
+  updateLiveClock();
+  window.setInterval(updateLiveClock, 50);
+
   // Main animation loop
   function animate(now) {
-    document.getElementById('liveClock').textContent = formatTime(new Date());
 
     const elapsedSec = (now - strikeEpochMs) / 1000;
     ctx.save();
