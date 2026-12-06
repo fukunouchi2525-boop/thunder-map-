@@ -1183,27 +1183,34 @@
       } else {
         const nowMs = Date.now();
         const waveLifetimeSec = (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8;
-        const newestStrikes = observedStrikes
-          .filter(strike => Number.isFinite(strike.lat) && Number.isFinite(strike.lon))
-          .sort((a, b) => b.time - a.time)
-          .slice(0, 30);
+        // Only strikes inside the current map viewport participate in the display tiers.
+        // Off-screen strikes remain in observedStrikes as data and do not consume display slots.
+        const inViewStrikes = observedStrikes
+          .filter(strike => {
+            if (!Number.isFinite(strike.lat) || !Number.isFinite(strike.lon)) return false;
+            if (nowMs - strike.time > 10 * 60 * 1000) return false;
+            const point = latLonToScreen(strike.lat, strike.lon);
+            return point.x >= -30 && point.x <= canvas.width + 30 &&
+                   point.y >= -30 && point.y <= canvas.height + 30;
+          })
+          .sort((a, b) => b.time - a.time);
 
-        // 1-10: full animated effects.
-        const animatedStrikes = newestStrikes.slice(0, ALL_MODE_ANIMATED_COUNT);
+        // 1-10: animated wave/flash effects.
+        const animatedStrikes = inViewStrikes.slice(0, ALL_MODE_ANIMATED_COUNT);
         for (const strike of animatedStrikes) {
           const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
           if (ageSec <= waveLifetimeSec) drawThunderZones(ageSec, strike);
         }
 
-        // 11-20: static lightning markers only, no wave/zone drawing.
-        const staticStrikes = newestStrikes.slice(
+        // 11-20: static lightning markers only, with no wave or distance-zone effects.
+        const staticStrikes = inViewStrikes.slice(
           ALL_MODE_ANIMATED_COUNT,
           ALL_MODE_ANIMATED_COUNT + ALL_MODE_STATIC_COUNT
         );
         drawObservedStrikes(staticStrikes);
 
-        // 21-30: retained in observedStrikes but intentionally not drawn.
-        // Older records are also retained by the existing bounded history buffer.
+        // 21-30: retained as data only. All off-screen strikes are also data-only.
+        // The full bounded history remains available in observedStrikes (up to 300 records).
       }
     } catch (err) {
       // Keep the clock, controls and next render alive if one frame has bad data.
