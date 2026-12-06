@@ -495,11 +495,15 @@
 
   function acceptObservedStrike(stroke) {
     const timeMs = Number(stroke.time);
-    if (!Number.isFinite(timeMs) || !Number.isFinite(stroke.lat) || !Number.isFinite(stroke.lon)) return;
-    const id = String(stroke.id ?? `${timeMs}:${stroke.lat}:${stroke.lon}`);
+    const lat = Number(stroke.lat);
+    const lon = Number(stroke.lon);
+    // Reject malformed/out-of-range coordinates before they reach Canvas geometry.
+    if (!Number.isFinite(timeMs) || !Number.isFinite(lat) || !Number.isFinite(lon) ||
+        lat < -85 || lat > 85 || lon < -180 || lon > 180) return;
+    const id = String(stroke.id ?? `${timeMs}:${lat}:${lon}`);
     if (observedStrikeIds.has(id)) return;
     observedStrikeIds.add(id);
-    const item = { id, time: timeMs, lat: Number(stroke.lat), lon: Number(stroke.lon), deviation: Number(stroke.dev) || null };
+    const item = { id, time: timeMs, lat, lon, deviation: Number(stroke.dev) || null };
     observedStrikes.push(item);
     if (observedStrikes.length > 300) {
       const removed = observedStrikes.splice(0, observedStrikes.length - 300);
@@ -1147,32 +1151,40 @@
   updateLiveClock();
   window.setInterval(updateLiveClock, 50);
 
-  // Main animation loop
+  // Main animation loop. A single bad Canvas draw must never kill map updates.
   function animate(now) {
-
-    const elapsedSec = (now - strikeEpochMs) / 1000;
-    ctx.save();
-    applyViewTransform();
-    if (showBaseMap) {
-      drawVectorBaseMap();
-    } else {
-      ctx.fillStyle = '#101b2a';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-    if (lightningDisplayMode === 'single') {
-      if (hasObservedStrike) drawThunderZones(elapsedSec);
-    } else {
-      const nowMs = Date.now();
-      for (const strike of observedStrikes) {
-        const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
-        if (ageSec <= (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8) {
-          drawThunderZones(ageSec, strike);
+    let saved = false;
+    try {
+      const elapsedSec = (now - strikeEpochMs) / 1000;
+      ctx.save();
+      saved = true;
+      applyViewTransform();
+      if (showBaseMap) {
+        drawVectorBaseMap();
+      } else {
+        ctx.fillStyle = '#101b2a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      if (lightningDisplayMode === 'single') {
+        if (hasObservedStrike) drawThunderZones(elapsedSec);
+      } else {
+        const nowMs = Date.now();
+        for (const strike of observedStrikes) {
+          if (!Number.isFinite(strike.lat) || !Number.isFinite(strike.lon)) continue;
+          const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
+          if (ageSec <= (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8) {
+            drawThunderZones(ageSec, strike);
+          }
         }
       }
+      drawObservedStrikes();
+    } catch (err) {
+      // Keep the clock, controls and next render alive if one frame has bad data.
+      console.error('[Thunder Map] Canvas render error:', err);
+    } finally {
+      if (saved) ctx.restore();
+      requestAnimationFrame(animate);
     }
-    drawObservedStrikes();
-    ctx.restore();
-    requestAnimationFrame(animate);
   }
   requestAnimationFrame(animate);
   updateStatusPanel();
