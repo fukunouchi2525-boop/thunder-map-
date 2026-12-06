@@ -97,6 +97,8 @@
     display: flex; align-items: center; justify-content: space-between;
     font-size: 12px; padding: 3px 0;
   }
+  .mode-switch { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .mode-switch button { padding:8px 6px; font-size:11px; }
   .legend-item {
     display: flex; align-items: center; gap: 8px; font-size: 11.5px; margin-bottom: 5px;
   }
@@ -178,6 +180,15 @@
       <button data-lat="34.7025" data-lon="135.4959" data-name="大阪府大阪市北区梅田">大阪・梅田</button>
       <button data-lat="43.0687" data-lon="141.3508" data-name="北海道札幌市中央区">札幌市</button>
     </div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title">⚡ 落雷地点の表示モード</div>
+    <div class="mode-switch" role="group" aria-label="落雷地点の表示モード">
+      <button type="button" id="singleStrikeMode" class="sub-btn active" aria-pressed="true">1地点に絞る</button>
+      <button type="button" id="allStrikeMode" class="sub-btn" aria-pressed="false">すべて表示</button>
+    </div>
+    <div id="strikeModeDescription" style="font-size:10px;color:#607f92;line-height:1.45;margin-top:6px;">最新の落雷地点と、その雷の音波範囲を表示中。</div>
   </div>
 
   <div class="panel">
@@ -331,6 +342,7 @@
   let lastObservedStrikeMs = 0;
   let lastViewportSubscription = '';
   let lightningFeedConnected = false;
+  let lightningDisplayMode = 'single';
 
   // Built-in vector map geodata (Fukuoka / Northern Kyushu & Major Japan landmarks)
   const landPolygons = [
@@ -605,7 +617,10 @@
 
   function drawObservedStrikes() {
     const now = Date.now();
-    for (const strike of observedStrikes) {
+    const visibleStrikes = lightningDisplayMode === 'single'
+      ? (observedStrikes.length ? [observedStrikes.reduce((a, b) => a.time >= b.time ? a : b)] : [])
+      : observedStrikes;
+    for (const strike of visibleStrikes) {
       const age = now - strike.time;
       if (age > 10 * 60 * 1000) continue;
       const pt = latLonToScreen(strike.lat, strike.lon);
@@ -1004,10 +1019,11 @@
     }
   }
 
-  function drawThunderZones(elapsedSec) {
-    if (!hasObservedStrike) return;
-    const origin = latLonToScreen(strikeLat, strikeLon);
-    const ppk = pixelsPerKm(strikeLat);
+  function drawThunderZones(elapsedSec, strike = null) {
+    const target = strike || (hasObservedStrike ? { lat: strikeLat, lon: strikeLon } : null);
+    if (!target) return;
+    const origin = latLonToScreen(target.lat, target.lon);
+    const ppk = pixelsPerKm(target.lat);
     const factor = getEffectiveFactor();
 
     // Wind offset shift (km per second * characteristic travel time)
@@ -1199,6 +1215,23 @@
     centerLat = 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
   }
 
+  function setLightningDisplayMode(mode) {
+    lightningDisplayMode = mode === 'all' ? 'all' : 'single';
+    const singleBtn = document.getElementById('singleStrikeMode');
+    const allBtn = document.getElementById('allStrikeMode');
+    const desc = document.getElementById('strikeModeDescription');
+    singleBtn.classList.toggle('active', lightningDisplayMode === 'single');
+    allBtn.classList.toggle('active', lightningDisplayMode === 'all');
+    singleBtn.setAttribute('aria-pressed', String(lightningDisplayMode === 'single'));
+    allBtn.setAttribute('aria-pressed', String(lightningDisplayMode === 'all'));
+    desc.textContent = lightningDisplayMode === 'single'
+      ? '最新の落雷地点と、その雷の音波範囲を表示中。'
+      : '直近10分以内の落雷地点を表示。音波範囲は最大可聴距離に届く間だけ表示するよ。';
+    updateLightningFeedStatus();
+  }
+  document.getElementById('singleStrikeMode').addEventListener('click', () => setLightningDisplayMode('single'));
+  document.getElementById('allStrikeMode').addEventListener('click', () => setLightningDisplayMode('all'));
+
   // Main animation loop
   function animate(now) {
     document.getElementById('liveClock').textContent = formatTime(new Date());
@@ -1209,7 +1242,17 @@
     drawVectorBaseMap();
     if (radar3DEnabled && radarEnabled) drawRadar3DLayer();
     else drawRadarLayer();
-    drawThunderZones(elapsedSec);
+    if (lightningDisplayMode === 'single') {
+      if (hasObservedStrike) drawThunderZones(elapsedSec);
+    } else {
+      const nowMs = Date.now();
+      for (const strike of observedStrikes) {
+        const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
+        if (ageSec <= (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8) {
+          drawThunderZones(ageSec, strike);
+        }
+      }
+    }
     drawObservedStrikes();
     ctx.restore();
     requestAnimationFrame(animate);
