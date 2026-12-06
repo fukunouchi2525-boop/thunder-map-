@@ -260,6 +260,7 @@
     <div class="legend-item"><span class="dot" style="background:rgba(245,158,11,0.65);border:1px solid #f59e0b;"></span><span><b>3.0〜10.0 km (9〜29秒)</b>: まともに聞こえる (60〜90dB)</span></div>
     <div class="legend-item"><span class="dot" style="background:rgba(56,189,248,0.5);border:1px solid #38bdf8;"></span><span><b>10.0〜最大 (29秒〜)</b>: 遠雷・ゴロゴロ音 (35〜60dB)</span></div>
     <div class="legend-item"><span class="dot" style="background:transparent;border:2px solid #fef08a;"></span><span><b>黄色波面リング</b>: 実測落雷からの音波到達モデル</span></div>
+    <div class="legend-item"><span class="dot" style="background:transparent;border:2px solid #7dd3fc;"></span><span><b>水色の波面</b>: 光波の可視化（見やすいよう表示上はスロー）</span></div>
   </div>
 
   <div class="panel">
@@ -938,8 +939,38 @@
       ctx.fillText(z.label, cx - 45, labelY);
     });
 
+    // Visible light-wave visualization. Real light travel time is still used
+    // for the observer flash; this ring is deliberately slowed so humans can see it.
+    const lightVisualDuration = 1.8;
+    const lightProgress = Math.max(0, Math.min(1, elapsedSec / lightVisualDuration));
+    if (elapsedSec >= 0 && elapsedSec <= lightVisualDuration + 0.35) {
+      const maxRadius = Math.hypot(canvas.width, canvas.height) * 0.72;
+      for (let ring = 0; ring < 3; ring++) {
+        const progress = Math.max(0, Math.min(1, lightProgress - ring * 0.16));
+        const radius = Math.max(2, progress * maxRadius);
+        const alpha = Math.max(0, 0.9 - ring * 0.23 - lightProgress * 0.18);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(origin.x, origin.y, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(186, 230, 253, ${alpha})`;
+        ctx.lineWidth = ring === 0 ? 3.5 : 1.8;
+        ctx.shadowColor = '#7dd3fc';
+        ctx.shadowBlur = 20;
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (lightProgress < 1) {
+        const tag = '☀ 光波（表示用スロー表現）';
+        ctx.font = 'bold 11px sans-serif';
+        const tw = ctx.measureText(tag).width;
+        ctx.fillStyle = 'rgba(8, 47, 73, 0.88)';
+        ctx.fillRect(origin.x + 15, origin.y + 15, tw + 12, 20);
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(tag, origin.x + 21, origin.y + 29);
+      }
+    }
+
     // Real-time acoustic wavefront (343 m/s + wind)
-    const soundSpeedKmPerSec = (343 + windSpeed) / 1000;
     const waveKm = elapsedSec * soundSpeedKmPerSec;
     if (waveActive && waveKm <= rOuterKm * 1.15) {
       const wavePx = waveKm * ppk;
