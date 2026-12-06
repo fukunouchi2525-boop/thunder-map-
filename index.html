@@ -505,15 +505,26 @@
     observedStrikeIds.add(id);
     const item = { id, time: timeMs, lat, lon, deviation: Number(stroke.dev) || null };
     observedStrikes.push(item);
-    if (observedStrikes.length > 300) {
-      const removed = observedStrikes.splice(0, observedStrikes.length - 300);
-      removed.forEach(x => observedStrikeIds.delete(x.id));
+    observedStrikes.sort((a, b) => b.time - a.time);
+    // Keep only the newest 30 records. Older records are discarded completely.
+    if (observedStrikes.length > 30) {
+      const removed = observedStrikes.splice(30);
+      removed.forEach(x => {
+        observedStrikeIds.delete(x.id);
+        scheduledRemoteIds.delete(x.id);
+      });
     }
-    // Only genuinely new detections update the sound-wave origin. Old connection backlog
-    // is shown as historical markers but does not replay flashes or waves.
+
+    const age = Date.now() - timeMs;
+    // Every retained strike (including hidden ranks 21-30 and off-screen strikes)
+    // participates in local light/sound arrival simulation, but old backlog is not replayed.
+    if (remoteSimulationEnabled && age >= -5000 && age <= 120000) {
+      scheduleRemoteArrival(item, timeMs);
+    }
+
+    // The newest actual strike remains the source for the single-strike display/status.
     if (timeMs > lastObservedStrikeMs) {
       lastObservedStrikeMs = timeMs;
-      const age = Date.now() - timeMs;
       if (age >= -5000 && age <= 120000) {
         hasObservedStrike = true;
         strikeLat = item.lat;
@@ -523,7 +534,6 @@
         strikeWallClockStr = formatTime(new Date(timeMs));
         waveActive = true;
         document.getElementById('strikeClock').textContent = strikeWallClockStr;
-        if (remoteSimulationEnabled) scheduleRemoteArrival(item, timeMs);
         updateStatusPanel();
       }
     }
@@ -1153,10 +1163,11 @@
   updateLiveClock();
   window.setInterval(updateLiveClock, 50);
 
-  // In all-strikes mode, split the newest detections into three lightweight tiers.
+  // All-strikes mode: newest 10 animated, next 10 static, final 10 data-only.
   let lastAllModeRenderAt = 0;
   const ALL_MODE_ANIMATED_COUNT = 10;
   const ALL_MODE_STATIC_COUNT = 10;
+  const MAX_RETAINED_STRIKES = 30;
   const ALL_MODE_FRAME_INTERVAL_MS = 50; // Cap all-mode rendering at 20 FPS on mobile.
   function animate(now) {
     let saved = false;
@@ -1210,7 +1221,8 @@
         drawObservedStrikes(staticStrikes);
 
         // 21-30: retained as data only. All off-screen strikes are also data-only.
-        // The full bounded history remains available in observedStrikes (up to 300 records).
+        // 21-30 and all off-screen strikes are hidden, but remain in the 30-record store
+        // and still receive the light/sound arrival simulation scheduled on ingestion.
       }
     } catch (err) {
       // Keep the clock, controls and next render alive if one frame has bad data.
