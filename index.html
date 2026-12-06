@@ -1040,8 +1040,10 @@
     }
 
     // Real-time acoustic wavefront (343 m/s + wind)
-    const waveKm = elapsedSec * soundSpeedKmPerSec;
-    if (waveActive && waveKm <= rOuterKm * 1.15) {
+    // Acoustic wavefront keeps expanding without a distance/lifetime cap.
+    // The canvas naturally clips the ring when it moves beyond the visible map.
+    const waveKm = Math.max(0, elapsedSec) * soundSpeedKmPerSec;
+    if (waveKm >= 0) {
       const wavePx = waveKm * ppk;
       ctx.beginPath();
       ctx.arc(origin.x, origin.y, wavePx, 0, Math.PI * 2);
@@ -1355,7 +1357,7 @@
         drawObservedStrikes();
       } else {
         const nowMs = Date.now();
-        const waveLifetimeSec = (maxDistKm * 1000 / Math.max(1, 343 + windSpeed)) + 8;
+        // Wavefronts continue expanding for as long as their strike remains in the display set.
         // Only strikes inside the current map viewport participate in the display tiers.
         // Off-screen strikes remain in observedStrikes as data and do not consume display slots.
         const inViewStrikes = observedStrikes
@@ -1372,7 +1374,7 @@
         const animatedStrikes = inViewStrikes.slice(0, ALL_MODE_ANIMATED_COUNT);
         for (const strike of animatedStrikes) {
           const ageSec = Math.max(0, (nowMs - strike.time) / 1000);
-          if (ageSec <= waveLifetimeSec) drawThunderZones(ageSec, strike);
+          drawThunderZones(ageSec, strike);
         }
 
         // No static-only tier: ranks 1-20 are animated.
