@@ -905,6 +905,8 @@
     const origin = latLonToScreen(target.lat, target.lon);
     const ppk = pixelsPerKm(target.lat);
     const factor = getEffectiveFactor();
+    // Keep wave speed in this drawing function's scope.
+    const soundSpeedKmPerSec = (343 + windSpeed) / 1000;
 
     // Wind offset shift (km per second * characteristic travel time)
     const windShiftPx = (windSpeed * 0.025) * ppk;
