@@ -1433,11 +1433,35 @@
     });
   });
 
-  // Address Search (GSI Japan Address API + Built-in fallback)
+  // Address Search (coordinates + GSI Japan Address API + Built-in fallback)
   async function performSearch() {
     const q = document.getElementById('addressInput').value.trim();
     const resultsDiv = document.getElementById('searchResults');
     if (!q) return;
+
+    // Accept "latitude, longitude" directly, including the current-location label.
+    // Examples: 35.6812, 139.7671 / 現在地 (35.6812, 139.7671)
+    const coordinateText = q
+      .replace(/^現在地\\s*/u, '')
+      .replace(/^[（(]|[）)]$/gu, '')
+      .trim();
+    const coordinateMatch = coordinateText.match(/^(-?\\d+(?:\\.\\d+)?)\\s*[,，、\\s]\\s*(-?\\d+(?:\\.\\d+)?)$/u);
+    if (coordinateMatch) {
+      const lat = Number(coordinateMatch[1]);
+      const lon = Number(coordinateMatch[2]);
+      if (Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+        centerLat = lat;
+        centerLon = lon;
+        zoom = Math.max(zoom, 12);
+        resultsDiv.innerHTML = '';
+        resultsDiv.style.display = 'none';
+        document.getElementById('coordBadge').textContent = `座標指定: ${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+        return;
+      }
+      resultsDiv.innerHTML = '<div class="result-item">座標の範囲が正しくないよ。緯度は -90〜90、経度は -180〜180 で入力してね。</div>';
+      resultsDiv.style.display = 'block';
+      return;
+    }
 
     // Check built-in landmarks first for instant offline match
     const localMatches = landmarks.filter(l => l.name.includes(q) || q.includes(l.name.split(' ')[0]));
