@@ -203,6 +203,15 @@
   </div>
 
   <div class="panel">
+    <div class="section-title">🌩️ 遠隔雷鳴シミュレーション</div>
+    <div style="font-size:11px;color:#49677a;line-height:1.5;margin-bottom:7px;">日本国内で検知した落雷から、現在地まで光と音が届く時刻を計算するよ。</div>
+    <div class="toggle-row"><span>遠隔雷鳴シミュレーション</span><input type="checkbox" id="remoteSimToggle" checked></div>
+    <div class="toggle-row"><span>🔊 到達時に雷鳴を再生</span><input type="checkbox" id="remoteSoundToggle" checked></div>
+    <button id="enableAudioBtn" class="sub-btn" style="width:100%;margin-top:5px;">🔈 音声を有効化</button>
+    <div id="remoteSimStatus" style="font-size:10px;color:#607f92;line-height:1.5;margin-top:7px;">位置情報を取得すると、現在地までの到達時刻をより正確に計算できるよ。気温取得待ち。</div>
+  </div>
+
+  <div class="panel">
     <div class="section-title">🔊 雷鳴可聴範囲・環境設定</div>
     <div class="slider-row">
       <div class="slider-label"><span>最大可聴距離</span><span id="maxDistVal">15.0 km</span></div>
@@ -343,6 +352,16 @@
   let lastViewportSubscription = '';
   let lightningFeedConnected = false;
   let lightningDisplayMode = 'single';
+
+  // Remote thunder simulation: strike timestamp -> local light/sound arrival.
+  let remoteSimulationEnabled = true;
+  let remoteSoundEnabled = true;
+  let audioUnlocked = false;
+  let audioContext = null;
+  let currentTemperatureC = 20;
+  let temperatureSourceLabel = '仮設定 20°C';
+  let latestRemoteArrival = null;
+  const scheduledRemoteIds = new Set();
 
   // Built-in vector map geodata (Fukuoka / Northern Kyushu & Major Japan landmarks)
   const landPolygons = [
@@ -541,12 +560,134 @@
         strikeWallClockStr = formatTime(new Date(timeMs));
         waveActive = true;
         document.getElementById('strikeClock').textContent = strikeWallClockStr;
-        flashOverlay.style.background = 'rgba(255, 255, 235, 0.28)';
-        setTimeout(() => { flashOverlay.style.background = 'rgba(255, 255, 240, 0)'; }, 100);
+        if (remoteSimulationEnabled) scheduleRemoteArrival(item, timeMs);
         updateStatusPanel();
       }
     }
     updateLightningFeedStatus();
+  }
+
+  function getSoundSpeedMps() {
+    // Approximation for dry air: c = 331.3 + 0.606*T (°C).
+    return Math.max(300, Math.min(370, 331.3 + 0.606 * currentTemperatureC));
+  }
+
+  async function refreshLocalTemperature() {
+    const lat = measureLat, lon = measureLon;
+    const status = document.getElementById('remoteSimStatus');
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m&timezone=auto`;
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('気温API応答エラー');
+      const data = await response.json();
+      const temp = Number(data?.current?.temperature_2m);
+      if (!Number.isFinite(temp)) throw new Error('気温データなし');
+      // Ignore a response if the observation point changed while fetching.
+      if (lat !== measureLat || lon !== measureLon) return;
+      currentTemperatureC = temp;
+      temperatureSourceLabel = `気温 ${temp.toFixed(1)}°C (Open-Meteo)`;
+      status.textContent = `${temperatureSourceLabel} / 音速 約${getSoundSpeedMps().toFixed(1)}m/s。到達予定を計算中。`;
+    } catch (err) {
+      temperatureSourceLabel = '気温取得失敗・20°Cで計算';
+      status.textContent = `${temperatureSourceLabel} / 音速 約${getSoundSpeedMps().toFixed(1)}m/s。ネット接続時に再取得できるよ。`;
+    }
+  }
+
+  function flashAtLocalArrival(delayMs) {
+    const wait = Math.max(0, delayMs);
+    window.setTimeout(() => {
+      if (!remoteSimulationEnabled) return;
+      flashOverlay.style.background = 'rgba(255, 255, 235, 0.48)';
+      window.setTimeout(() => { flashOverlay.style.background = 'rgba(255, 255, 240, 0)'; }, 130);
+    }, Math.min(wait, 2147480000));
+  }
+
+  function playSyntheticThunder(when = null, distanceKm = 0) {
+    if (!audioUnlocked || !audioContext || !remoteSoundEnabled) return;
+    const ac = audioContext;
+    const startAt = Math.max(ac.currentTime + 0.02, when ?? ac.currentTime + 0.02);
+    const duration = Math.min(7, Math.max(2.8, 2.8 + distanceKm / 180));
+    const frames = Math.ceil(ac.sampleRate * duration);
+    const buffer = ac.createBuffer(1, frames, ac.sampleRate);
+    const channel = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < frames; i++) {
+      const white = Math.random() * 2 - 1;
+      last = last * 0.965 + white * 0.035;
+      const t = i / frames;
+      const envelope = Math.pow(1 - t, 1.65) * (0.72 + 0.28 * Math.sin(t * 22));
+      channel[i] = last * envelope * 2.8;
+    }
+    const source = ac.createBufferSource();
+    const low = ac.createBiquadFilter();
+    const gain = ac.createGain();
+    source.buffer = buffer;
+    low.type = 'lowpass';
+    low.frequency.value = Math.max(90, 420 - distanceKm * 0.35);
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.linearRampToValueAtTime(0.22, startAt + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+    source.connect(low);
+    low.connect(gain);
+    gain.connect(ac.destination);
+    source.start(startAt);
+    source.stop(startAt + duration + 0.05);
+  }
+
+  async function enableRemoteAudio() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) throw new Error('Web Audio API非対応');
+      if (!audioContext) audioContext = new AudioCtx();
+      await audioContext.resume();
+      audioUnlocked = audioContext.state === 'running';
+      document.getElementById('enableAudioBtn').textContent = audioUnlocked ? '✓ 音声有効化済み' : '🔈 音声を有効化';
+      document.getElementById('remoteSimStatus').textContent = audioUnlocked
+        ? `音声有効。到達時に合成雷鳴を再生するよ。 ${temperatureSourceLabel}`
+        : '音声を有効化できなかったよ。もう一度押してね。';
+    } catch (err) {
+      document.getElementById('remoteSimStatus').textContent = 'このブラウザでは音声を有効化できなかったよ。';
+    }
+  }
+
+  function scheduleRemoteArrival(strike, strikeTimeMs) {
+    if (!remoteSimulationEnabled || scheduledRemoteIds.has(strike.id)) return;
+    scheduledRemoteIds.add(strike.id);
+    if (scheduledRemoteIds.size > 1000) scheduledRemoteIds.clear();
+
+    const distanceKm = haversineKm(strike.lat, strike.lon, measureLat, measureLon);
+    const distanceM = distanceKm * 1000;
+    const now = Date.now();
+    const ageMs = Math.max(0, now - strikeTimeMs);
+    const lightTravelMs = distanceM / 299792458 * 1000;
+    const soundTravelMs = distanceM / getSoundSpeedMps() * 1000;
+    const lightDelayMs = lightTravelMs - ageMs;
+    const soundDelayMs = soundTravelMs - ageMs;
+    latestRemoteArrival = {
+      id: strike.id, distanceKm, strikeTimeMs,
+      lightAt: strikeTimeMs + lightTravelMs,
+      soundAt: strikeTimeMs + soundTravelMs
+    };
+
+    if (lightDelayMs > 0) flashAtLocalArrival(lightDelayMs);
+    else flashAtLocalArrival(0);
+
+    if (remoteSoundEnabled && soundDelayMs > 0) {
+      playSyntheticThunder(audioContext ? audioContext.currentTime + soundDelayMs / 1000 : null, distanceKm);
+    } else if (remoteSoundEnabled && soundDelayMs <= 0) {
+      playSyntheticThunder(null, distanceKm);
+    }
+
+    const eta = Math.max(0, soundDelayMs);
+    const status = document.getElementById('remoteSimStatus');
+    const lightText = lightDelayMs > 0 ? `光まで約${(lightDelayMs / 1000).toFixed(3)}秒` : '光は到達済み';
+    const soundText = soundDelayMs > 0 ? `音まで約${(eta / 1000).toFixed(1)}秒` : '音は到達済み';
+    status.textContent = `落雷地点から ${distanceKm.toFixed(1)}km / ${lightText} / ${soundText} / ${temperatureSourceLabel}`;
+  }
+
+  function refreshPendingArrivalForLocation() {
+    latestRemoteArrival = null;
+    refreshLocalTemperature();
   }
 
   function updateLightningFeedStatus(extra = '') {
@@ -564,7 +705,8 @@
 
   function subscribeLightningViewport(force = false) {
     if (!lightningSocket || lightningSocket.readyState !== WebSocket.OPEN) return;
-    const bounds = lightningViewportBounds();
+    // Japan-wide subscription: distant strikes can produce delayed local thunder.
+    const bounds = [46.0, 154.0, 24.0, 122.0];
     const key = bounds.map(v => v.toFixed(2)).join(',');
     if (!force && key === lastViewportSubscription) return;
     lastViewportSubscription = key;
@@ -1322,7 +1464,7 @@
     const mp = pointerPoint(e);
     if (wasSingle && movedDistance < 7 && performance.now()-gestureStartTime < 500) {
       const pos = screenToLatLon(mp.x, mp.y);
-      measureLat = pos.lat; measureLon = pos.lon; hasMeasurePoint = true; updateStatusPanel();
+      measureLat = pos.lat; measureLon = pos.lon; hasMeasurePoint = true; refreshPendingArrivalForLocation(); updateStatusPanel();
     }
     activePointers.delete(e.pointerId);
     if (activePointers.size === 1) {
@@ -1387,6 +1529,7 @@
       measureLat = centerLat;
       measureLon = centerLon;
       hasMeasurePoint = true;
+      refreshPendingArrivalForLocation();
       zoom = Math.max(zoom, 15);
       document.getElementById('addressInput').value = `現在地 (${centerLat.toFixed(5)}, ${centerLon.toFixed(5)})`;
       btn.disabled = false;
@@ -1444,6 +1587,18 @@
     radar3DHeight = Number(e.target.value);
     document.getElementById('radarHeightVal').textContent = `${radar3DHeight.toFixed(1)}x`;
   });
+
+  document.getElementById('enableAudioBtn').addEventListener('click', enableRemoteAudio);
+  document.getElementById('remoteSimToggle').addEventListener('change', (e) => {
+    remoteSimulationEnabled = e.target.checked;
+    document.getElementById('remoteSimStatus').textContent = remoteSimulationEnabled
+      ? `シミュレーションON。 ${temperatureSourceLabel}`
+      : '遠隔雷鳴シミュレーションはOFF。';
+  });
+  document.getElementById('remoteSoundToggle').addEventListener('change', (e) => {
+    remoteSoundEnabled = e.target.checked;
+  });
+  refreshLocalTemperature();
 
   // One viewport-filtered live connection. Re-send bounds periodically so panning/zooming follows the map.
   connectLightningFeed();
