@@ -1,0 +1,1000 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>雷鳴可聴範囲＆リアルタイム落雷マップ</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #eef6fb; color: #183047;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif;
+  }
+  #mapCanvas {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    display: block; cursor: grab; z-index: 1; touch-action: none;
+    -webkit-user-select: none; user-select: none;
+  }
+  #mapCanvas:active { cursor: grabbing; }
+  #flashOverlay {
+    position: fixed; inset: 0; pointer-events: none; z-index: 5;
+    background: rgba(255, 255, 240, 0); transition: background 0.08s ease-out;
+  }
+  .top-bar {
+    position: fixed; top: 12px; left: 12px; right: 12px; z-index: 20;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    pointer-events: none;
+  }
+  .panel {
+    pointer-events: auto;
+    background: linear-gradient(145deg, rgba(255,255,255,.97), rgba(235,247,255,.94));
+    backdrop-filter: blur(18px) saturate(1.35);
+    -webkit-backdrop-filter: blur(18px) saturate(1.35);
+    border: 1px solid rgba(71, 139, 177, 0.28);
+    border-radius: 15px;
+    padding: 9px 13px;
+    box-shadow: 0 12px 32px rgba(30,70,100,.16), inset 0 1px rgba(255,255,255,.9);
+  }
+  .search-box {
+    display: flex; gap: 6px; align-items: center; flex: 1; min-width: 280px; max-width: 520px;
+  }
+  .search-box input {
+    flex: 1; background: #fff; border: 1px solid #b7cbd8;
+    color: #183047; padding: 7px 10px; border-radius: 8px; font-size: 13px; outline: none;
+  }
+  .search-box input:focus { border-color: #38bdf8; }
+  button {
+    background: #2563eb; color: #fff; border: none; border-radius: 8px;
+    padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: transform 0.08s, background 0.15s; white-space: nowrap;
+  }
+  button:hover { background: #0ea5e9; }
+  button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+  .map-tools { position: fixed; top: 12px; right: 12px; z-index: 30; display:flex; gap:7px; }
+  .map-tools button { background:rgba(255,255,255,.96); color:#24445b; border:1px solid #b8d1df; padding:9px 12px; box-shadow:0 5px 18px #0005; }
+  .side-panel { transition: transform .22s ease, opacity .22s ease; }
+  body.panels-hidden .side-panel { transform: translateX(calc(-100% - 24px)); opacity:0; pointer-events:none; }
+  body.panels-hidden .top-bar { transform: translateY(-140%); opacity:0; pointer-events:none; }
+  .top-bar { transition: transform .22s ease, opacity .22s ease; }
+  .reopen-panels { display:none; position:fixed; top:12px; left:12px; z-index:31; }
+  body.panels-hidden .reopen-panels { display:block; }
+  button:active { transform: scale(0.97); }
+  button.strike-btn {
+    background: linear-gradient(135deg, #f59e0b, #ef4444);
+    color: #fff; font-size: 13px; padding: 8px 14px;
+    box-shadow: 0 0 16px rgba(245, 158, 11, 0.45);
+  }
+  button.strike-btn:hover { background: linear-gradient(135deg, #d97706, #dc2626); }
+  button.sub-btn { background: #e2eef5; color: #24445b; }
+  button.sub-btn:hover { background: #c9dce8; }
+  button.sub-btn.active { background: #0284c7; color: #fff; }
+  .clock-panel {
+    display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums;
+  }
+  .live-clock { font-size: 16px; font-weight: 700; color: #087fae; }
+  .strike-time { font-size: 12px; color: #a86b00; }
+  .side-panel {
+    position: fixed; top: 72px; left: 12px; width: 310px; max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 90px); overflow-y: auto; z-index: 20;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .section-title {
+    font-size: 11px; font-weight: 700; color: #607f92;
+    text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px;
+  }
+  .preset-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+  }
+  .preset-grid button { padding: 5px 6px; font-size: 11px; background: #eaf4fa; border: 1px solid #c8dce8; }
+  .preset-grid button:hover { background: #d7eaf4; }
+  .slider-row { margin-bottom: 8px; }
+  .slider-label {
+    display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px;
+  }
+  input[type="range"] { width: 100%; accent-color: #38bdf8; cursor: pointer; }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; padding: 3px 0;
+  }
+  .legend-item {
+    display: flex; align-items: center; gap: 8px; font-size: 11.5px; margin-bottom: 5px;
+  }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+  .info-box {
+    background: rgba(232, 244, 250, 0.96); color:#24445b; border-radius: 8px; padding: 8px 10px;
+    font-size: 12px; line-height: 1.5; border-left: 3px solid #38bdf8;
+  }
+  .zoom-controls {
+    position: fixed; bottom: 20px; right: 16px; z-index: 20;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .zoom-controls button {
+    width: 38px; height: 38px; font-size: 18px; padding: 0;
+    background: rgba(255,255,255,.96); color:#24445b; border: 1px solid #b8d1df;
+  }
+  .status-badge {
+    position: fixed; bottom: 16px; left: 12px; z-index: 20;
+    font-size: 11px; color: #31546b;
+    background: rgba(255,255,255,.92); padding: 5px 10px; border-radius: 8px;
+    border: 1px solid rgba(148,163,184,0.2);
+  }
+  #searchResults {
+    position: absolute; top: 44px; left: 0; right: 0;
+    background: #fff; border: 1px solid #b8d1df; border-radius: 8px;
+    max-height: 180px; overflow-y: auto; display: none; z-index: 50;
+  }
+  .result-item {
+    padding: 7px 10px; font-size: 12px; cursor: pointer; border-bottom: 1px solid #d5e5ed;
+  }
+  .result-item:hover { background: #d7eaf4; }
+  @media (max-width: 640px) {
+    .side-panel { top: auto; bottom: 48px; max-height: 48vh; width: calc(100vw - 24px); }
+    .top-bar { right: 8px; left: 8px; top: 8px; }
+    .clock-panel { flex-wrap: wrap; gap: 7px; }
+    .search-box { min-width: min(280px, calc(100vw - 24px)); }
+    .map-tools { top:auto; bottom:16px; right:64px; }
+    .map-tools button { padding:9px 10px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="mapCanvas"></canvas>
+<div id="flashOverlay"></div>
+
+<div class="top-bar">
+  <div class="panel search-box" style="position:relative;">
+    <input type="text" id="addressInput" value="福岡県福岡市西区姪の浜４丁目２２−３１" placeholder="住所・駅名・都市名を入力...">
+    <button id="searchBtn">検索</button>
+    <button id="locateBtn" class="sub-btn" title="現在地へ移動">◎ 現在地</button>
+    <div id="searchResults"></div>
+  </div>
+
+  <div class="panel clock-panel">
+    <div>
+      <div style="font-size:10px;color:#607f92;">現在時刻 (リアルタイム)</div>
+      <div class="live-clock" id="liveClock">--:--:--.--</div>
+    </div>
+    <div>
+      <div style="font-size:10px;color:#607f92;">最新落雷時刻</div>
+      <div class="strike-time" id="strikeClock">未発生</div>
+    </div>
+  </div>
+</div>
+
+<div class="map-tools">
+  <button id="panelToggleBtn" type="button">☰ パネルを隠す</button>
+</div>
+<button class="reopen-panels" id="reopenPanelsBtn" type="button">☰ パネルを表示</button>
+
+<div class="side-panel">
+  <div class="panel">
+    <div class="section-title">📍 地点プリセット</div>
+    <div class="preset-grid">
+      <button data-lat="33.5835" data-lon="130.3252" data-name="福岡県福岡市西区姪の浜４丁目２２−３１">福岡・姪浜</button>
+      <button data-lat="33.5902" data-lon="130.4017" data-name="福岡市中央区天神">福岡・天神</button>
+      <button data-lat="34.2260" data-lon="135.1675" data-name="和歌山県和歌山市">和歌山市</button>
+      <button data-lat="35.6812" data-lon="139.7671" data-name="東京都千代田区丸の内（東京駅）">東京駅</button>
+      <button data-lat="34.7025" data-lon="135.4959" data-name="大阪府大阪市北区梅田">大阪・梅田</button>
+      <button data-lat="43.0687" data-lon="141.3508" data-name="北海道札幌市中央区">札幌市</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title">📍 観測点</div>
+    <div style="font-size:11px;color:#49677a;">地図をクリックすると、最新の実測落雷からの距離を計測するよ。</div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title">⚡ リアルタイム落雷観測</div>
+    <div id="lightningFeedStatus" style="font-size:11px;color:#49677a;line-height:1.5;">雷検知ネットワークに接続中...</div>
+    <div style="font-size:10px;color:#607f92;margin-top:5px;">Blitzortungの市民観測ネットワーク由来。検知局の配置や通信状況により、未検知・位置誤差・遅延があり得るよ。公式マップ: <a href="https://www.blitzortung.org/jp/" target="_blank" rel="noopener" style="color:#087fae;">Blitzortung Japan</a></div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title">🔊 雷鳴可聴範囲・環境設定</div>
+    <div class="slider-row">
+      <div class="slider-label"><span>最大可聴距離</span><span id="maxDistVal">15.0 km</span></div>
+      <input type="range" id="maxDistSlider" min="8" max="25" step="0.5" value="15">
+    </div>
+    <div class="slider-row">
+      <div class="slider-label"><span>風速 (音速・屈折補正)</span><span id="windVal">0 m/s (無風)</span></div>
+      <input type="range" id="windSlider" min="-15" max="15" step="1" value="0">
+    </div>
+    <div class="toggle-row">
+      <span>🏢 建物密集・都市遮蔽減衰</span>
+      <input type="checkbox" id="urbanAtten">
+    </div>
+    <div class="toggle-row">
+      <span>🪟 屋内（窓閉め・生活音あり）</span>
+      <input type="checkbox" id="indoorAtten">
+    </div>
+    <div class="toggle-row">
+      <span>🗺️ オンライン地図タイル</span>
+      <input type="checkbox" id="tileOverlay" checked>
+    </div>
+    <div class="slider-row">
+      <div class="slider-label"><span>地図の種類</span><span id="baseMapLabel">淡色地図</span></div>
+      <select id="baseMapSelect" style="width:100%;padding:7px;border:1px solid #b7cbd8;border-radius:8px;background:#fff;color:#183047;">
+        <option value="pale">淡色地図</option>
+        <option value="standard">標準地図</option>
+        <option value="photo">航空写真</option>
+      </select>
+    </div>
+    <div class="slider-row">
+      <div class="slider-label"><span>視点の傾き（疑似3D）</span><span id="pitchVal">0°</span></div>
+      <input type="range" id="pitchSlider" min="0" max="55" step="1" value="0">
+    </div>
+    <div class="slider-row">
+      <div class="slider-label"><span>地図の回転</span><span id="bearingVal">0°</span></div>
+      <input type="range" id="bearingSlider" min="-180" max="180" step="1" value="0">
+    </div>
+    <div style="font-size:10px;color:#648397;line-height:1.4;">航空写真は国土地理院の全国最新写真。傾き・回転は地図全体を変形する疑似3D表示だよ。</div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title">🌧️ 雨雲レーダー（気象庁・高解像度降水ナウキャスト）</div>
+    <div class="toggle-row">
+      <span>雨雲レイヤーを表示</span>
+      <input type="checkbox" id="radarToggle">
+    </div>
+    <div class="slider-row">
+      <div class="slider-label"><span>レーダー透過度</span><span id="radarOpacityVal">65%</span></div>
+      <input type="range" id="radarOpacity" min="10" max="100" step="5" value="65">
+    </div>
+    <div class="toggle-row">
+      <span>🧊 降水強度を3D柱状表示</span>
+      <input type="checkbox" id="radar3DToggle" checked>
+    </div>
+    <div class="slider-row">
+      <div class="slider-label"><span>3D高さ倍率</span><span id="radarHeightVal">2.0x</span></div>
+      <input type="range" id="radarHeight" min="0.5" max="4" step="0.1" value="2.0">
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <button class="sub-btn" id="radarRefreshBtn">↻ レーダー更新</button>
+      <span id="radarTime" style="font-size:10px;color:#49677a;">未取得</span>
+    </div>
+    <div id="radarStatus" style="font-size:10px;color:#607f92;margin-top:6px;line-height:1.45;">
+      OFF。ONにすると最新の実況タイルを取得するよ。
+    </div>
+    <div class="legend-item" style="margin-top:7px;">
+      <span class="dot" style="background:linear-gradient(90deg,#9be7ff,#38bdf8,#22c55e,#facc15,#f97316,#ef4444);width:34px;border-radius:4px;"></span>
+      <span>弱い雨 → 強い雨（色＋3Dの高さで相対表示）</span>
+    </div>
+    <div style="font-size:10px;color:#607f92;margin-top:4px;">
+      3Dの高さはタイル色から推定した相対強度で、降水量(mm/h)の数値換算ではありません。タイル仕様変更・通信制限時は表示されない場合があります。
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title">📊 可聴レベル凡例 (実測落雷からの推定音波)</div>
+    <div class="legend-item"><span class="dot" style="background:rgba(239,68,68,0.75);border:1px solid #ef4444;"></span><span><b>0〜3.0 km (0〜9秒)</b>: 爆音・地響き (90〜120dB)</span></div>
+    <div class="legend-item"><span class="dot" style="background:rgba(245,158,11,0.65);border:1px solid #f59e0b;"></span><span><b>3.0〜10.0 km (9〜29秒)</b>: まともに聞こえる (60〜90dB)</span></div>
+    <div class="legend-item"><span class="dot" style="background:rgba(56,189,248,0.5);border:1px solid #38bdf8;"></span><span><b>10.0〜最大 (29秒〜)</b>: 遠雷・ゴロゴロ音 (35〜60dB)</span></div>
+    <div class="legend-item"><span class="dot" style="background:transparent;border:2px solid #fef08a;"></span><span><b>黄色波面リング</b>: 実測落雷からの音波到達モデル</span></div>
+  </div>
+
+  <div class="panel">
+    <div class="section-title">📡 地点ステータス</div>
+    <div class="info-box" id="statusInfo">
+      ⚡ 実際の落雷データを待機中。接続後、検知された位置だけを表示するよ。<br>
+      <span>接続状態は上の「リアルタイム落雷観測」に表示</span>
+    </div>
+  </div>
+</div>
+
+<div class="zoom-controls">
+  <button id="zoomInBtn" title="拡大">+</button>
+  <button id="zoomOutBtn" title="縮小">−</button>
+</div>
+
+<div class="status-badge" id="coordBadge">GSI 淡色地図 / Zoom: 12　出典：国土地理院</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('mapCanvas');
+  const ctx = canvas.getContext('2d');
+  const flashOverlay = document.getElementById('flashOverlay');
+
+  // State
+  let centerLat = 33.5835;
+  let centerLon = 130.3252;
+  let zoom = 12.2;
+  let baseMapStyle = 'pale';
+  let viewPitch = 0;
+  let viewBearing = 0;
+
+  let strikeLat = 33.5835;
+  let strikeLon = 130.3252;
+  let strikePlaceName = '福岡県福岡市西区姪の浜４丁目２２−３１';
+
+  let measureLat = 33.5902;
+  let measureLon = 130.4017;
+  let hasMeasurePoint = true;
+
+  let maxDistKm = 15.0;
+  let windSpeed = 0; // m/s (positive = east/northeast)
+  let urbanAtten = false;
+  let indoorAtten = false;
+  let useTileOverlay = true;
+
+  // Real-time wave state
+  let strikeEpochMs = performance.now();
+  let strikeWallClockStr = '未検知';
+  let waveActive = false;
+  let hasObservedStrike = false;
+  const observedStrikes = [];
+  const observedStrikeIds = new Set();
+  let lightningSocket = null;
+  let lightningReconnectTimer = null;
+  let lightningReconnectDelay = 2500;
+  let lastObservedStrikeMs = 0;
+  let lastViewportSubscription = '';
+  let lightningFeedConnected = false;
+
+  // Built-in vector map geodata (Fukuoka / Northern Kyushu & Major Japan landmarks)
+  const landPolygons = [
+    // Kyushu main coastline around Fukuoka Bay & Itoshima
+    [
+      [33.42, 130.05], [33.52, 130.08], [33.58, 130.11], [33.63, 130.13],
+      [33.66, 130.18], [33.62, 130.22], [33.59, 130.25], [33.592, 130.305],
+      [33.593, 130.335], [33.598, 130.365], [33.605, 130.398], [33.625, 130.415],
+      [33.665, 130.425], [33.685, 130.410], [33.675, 130.365], [33.665, 130.325],
+      [33.680, 130.295], [33.700, 130.310], [33.695, 130.355], [33.695, 130.415],
+      [33.740, 130.450], [33.820, 130.520], [33.880, 130.650], [33.880, 130.950],
+      [33.350, 130.950], [33.350, 130.050]
+    ],
+    // Nokonoshima Island
+    [
+      [33.605, 130.295], [33.628, 130.295], [33.633, 130.310], [33.612, 130.315]
+    ],
+    // Wakayama / Kansai simplified coastline
+    [
+      [33.80, 135.05], [34.15, 135.12], [34.23, 135.13], [34.28, 135.08],
+      [34.33, 135.15], [34.45, 135.32], [34.68, 135.43], [34.72, 135.30],
+      [34.65, 135.15], [34.85, 135.15], [34.95, 136.20], [33.80, 136.20]
+    ],
+    // Tokyo Bay simplified coastline
+    [
+      [35.30, 139.55], [35.45, 139.65], [35.55, 139.76], [35.65, 139.78],
+      [35.67, 139.88], [35.58, 140.08], [35.35, 139.95], [35.30, 140.40],
+      [36.05, 140.40], [36.05, 139.35], [35.30, 139.35]
+    ],
+    // Hokkaido / Sapporo inland
+    [
+      [42.70, 140.80], [43.20, 141.15], [43.35, 141.40], [43.55, 141.80],
+      [42.70, 141.90]
+    ]
+  ];
+
+  const rivers = [
+    // Muromi River (室見川)
+    [[33.593, 130.333], [33.575, 130.331], [33.555, 130.329], [33.520, 130.322]],
+    // Hii River (樋井川)
+    [[33.596, 130.362], [33.578, 130.366], [33.555, 130.372]],
+    // Naka River (那珂川)
+    [[33.602, 130.402], [33.585, 130.406], [33.560, 130.415], [33.525, 130.425]],
+    // Mikasa River (御笠川)
+    [[33.606, 130.412], [33.588, 130.425], [33.560, 130.445]],
+    // Kinokawa River (紀の川)
+    [[34.222, 135.135], [34.235, 135.180], [34.255, 135.320]]
+  ];
+
+  const roads = [
+    // Fukuoka Urban Expressway / Route 202 / Meiji-dori
+    [[33.580, 130.250], [33.583, 130.295], [33.584, 130.325], [33.586, 130.358], [33.590, 130.401], [33.590, 130.421], [33.600, 130.450]],
+    // Airport Line / Chikuhi Line rail corridor
+    [[33.575, 130.210], [33.583, 130.325], [33.584, 130.345], [33.584, 130.359], [33.589, 130.382], [33.591, 130.401], [33.590, 130.421], [33.598, 130.448]],
+    // Route 202 South-West Bypass
+    [[33.572, 130.260], [33.568, 130.325], [33.567, 130.365], [33.572, 130.415], [33.565, 130.465]],
+    // Route 3 North-South
+    [[33.665, 130.435], [33.625, 130.422], [33.595, 130.425], [33.550, 130.455], [33.510, 130.485]]
+  ];
+
+  const landmarks = [
+    { lat: 33.5835, lon: 130.3252, name: '姪浜駅 / 姪の浜4丁目', type: 'station' },
+    { lat: 33.5844, lon: 130.3450, name: '室見駅', type: 'station' },
+    { lat: 33.5839, lon: 130.3592, name: '藤崎駅', type: 'station' },
+    { lat: 33.5836, lon: 130.3712, name: '西新駅', type: 'station' },
+    { lat: 33.5932, lon: 130.3515, name: '福岡タワー / 百道浜', type: 'poi' },
+    { lat: 33.5865, lon: 130.3765, name: '大濠公園', type: 'poi' },
+    { lat: 33.5902, lon: 130.4017, name: '天神駅', type: 'station' },
+    { lat: 33.5900, lon: 130.4206, name: '博多駅', type: 'station' },
+    { lat: 33.5975, lon: 130.4485, name: '福岡空港', type: 'poi' },
+    { lat: 33.5785, lon: 130.2925, name: '下山門駅', type: 'station' },
+    { lat: 33.5768, lon: 130.2625, name: '今宿駅', type: 'station' },
+    { lat: 33.5565, lon: 130.2015, name: '筑前前原駅 (糸島)', type: 'station' },
+    { lat: 33.6180, lon: 130.3030, name: '能古島', type: 'poi' },
+    { lat: 33.6620, lon: 130.4350, name: '香椎駅', type: 'station' },
+    { lat: 33.5320, lon: 130.4680, name: '春日・大野城', type: 'poi' },
+    { lat: 34.2260, lon: 135.1675, name: '和歌山市中心部', type: 'station' },
+    { lat: 34.2325, lon: 135.1915, name: '和歌山駅', type: 'station' },
+    { lat: 35.6812, lon: 139.7671, name: '東京駅', type: 'station' },
+    { lat: 34.7025, lon: 135.4959, name: '大阪・梅田駅', type: 'station' },
+    { lat: 43.0687, lon: 141.3508, name: '札幌駅', type: 'station' }
+  ];
+
+  // Tile caches (GSI standard tiles and JMA nowcast radar tiles)
+  const tileCache = new Map();
+  const radarTileCache = new Map();
+  let radarEnabled = false;
+  let radarOpacity = 0.65;
+  let radar3DEnabled = true;
+  let radar3DHeight = 2.0;
+  let radarBaseTime = null;
+  let radarValidTime = null;
+  let radarLastUpdated = null;
+  let radarLoading = false;
+  let radarError = "";
+  let radarRefreshTimer = null;
+
+  function lon2tileX(lon, z) {
+    return ((lon + 180) / 360) * Math.pow(2, z);
+  }
+  function lat2tileY(lat, z) {
+    const rad = lat * Math.PI / 180;
+    return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * Math.pow(2, z);
+  }
+  function tileX2lon(x, z) {
+    return (x / Math.pow(2, z)) * 360 - 180;
+  }
+  function tileY2lat(y, z) {
+    const n = Math.PI - (2 * Math.PI * y) / Math.pow(2, z);
+    return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  }
+
+  function latLonToScreen(lat, lon) {
+    const scale = 256 * Math.pow(2, zoom);
+    const cx = (centerLon + 180) / 360 * scale;
+    const cRad = centerLat * Math.PI / 180;
+    const cy = (1 - Math.log(Math.tan(cRad) + 1 / Math.cos(cRad)) / Math.PI) / 2 * scale;
+
+    const px = (lon + 180) / 360 * scale;
+    const rad = lat * Math.PI / 180;
+    const py = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * scale;
+
+    return {
+      x: canvas.width / 2 + (px - cx),
+      y: canvas.height / 2 + (py - cy)
+    };
+  }
+
+  function screenToLatLon(sx, sy) {
+    const scale = 256 * Math.pow(2, zoom);
+    const cx = (centerLon + 180) / 360 * scale;
+    const cRad = centerLat * Math.PI / 180;
+    const cy = (1 - Math.log(Math.tan(cRad) + 1 / Math.cos(cRad)) / Math.PI) / 2 * scale;
+
+    const px = cx + (sx - canvas.width / 2);
+    const py = cy + (sy - canvas.height / 2);
+
+    const lon = (px / scale) * 360 - 180;
+    const n = Math.PI - (2 * Math.PI * py) / scale;
+    const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    return { lat, lon };
+  }
+
+  function pixelsPerKm(lat) {
+    const metersPerPixel = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
+    return 1000 / metersPerPixel;
+  }
+
+  function haversineKm(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function getEffectiveFactor() {
+    let factor = 1.0;
+    if (urbanAtten) factor *= 0.80;
+    if (indoorAtten) factor *= 0.65;
+    return factor;
+  }
+
+  function acceptObservedStrike(stroke) {
+    const timeMs = Number(stroke.time);
+    if (!Number.isFinite(timeMs) || !Number.isFinite(stroke.lat) || !Number.isFinite(stroke.lon)) return;
+    const id = String(stroke.id ?? `${timeMs}:${stroke.lat}:${stroke.lon}`);
+    if (observedStrikeIds.has(id)) return;
+    observedStrikeIds.add(id);
+    const item = { id, time: timeMs, lat: Number(stroke.lat), lon: Number(stroke.lon), deviation: Number(stroke.dev) || null };
+    observedStrikes.push(item);
+    if (observedStrikes.length > 300) {
+      const removed = observedStrikes.splice(0, observedStrikes.length - 300);
+      removed.forEach(x => observedStrikeIds.delete(x.id));
+    }
+    // Only genuinely new detections update the sound-wave origin. Old connection backlog
+    // is shown as historical markers but does not replay flashes or waves.
+    if (timeMs > lastObservedStrikeMs) {
+      lastObservedStrikeMs = timeMs;
+      const age = Date.now() - timeMs;
+      if (age >= -5000 && age <= 120000) {
+        hasObservedStrike = true;
+        strikeLat = item.lat;
+        strikeLon = item.lon;
+        strikePlaceName = `観測落雷 (${item.lat.toFixed(4)}, ${item.lon.toFixed(4)})`;
+        strikeEpochMs = performance.now() - Math.max(0, age);
+        strikeWallClockStr = formatTime(new Date(timeMs));
+        waveActive = true;
+        document.getElementById('strikeClock').textContent = strikeWallClockStr;
+        flashOverlay.style.background = 'rgba(255, 255, 235, 0.28)';
+        setTimeout(() => { flashOverlay.style.background = 'rgba(255, 255, 240, 0)'; }, 100);
+        updateStatusPanel();
+      }
+    }
+    updateLightningFeedStatus();
+  }
+
+  function updateLightningFeedStatus(extra = '') {
+    const el = document.getElementById('lightningFeedStatus');
+    if (!el) return;
+    const recent = observedStrikes.filter(x => Date.now() - x.time <= 5 * 60 * 1000).length;
+    const state = lightningFeedConnected ? '🟢 接続中' : '🟠 再接続待ち';
+    el.textContent = `${state} ｜直近5分の表示 ${recent}件${extra ? ' ｜' + extra : ''}`;
+  }
+
+  function lightningViewportBounds() {
+    const b = visibleGeoBounds();
+    return [Math.min(85, b.maxLat), Math.max(-180, Math.min(180, b.maxLon)), Math.max(-85, b.minLat), Math.max(-180, Math.min(180, b.minLon))];
+  }
+
+  function subscribeLightningViewport(force = false) {
+    if (!lightningSocket || lightningSocket.readyState !== WebSocket.OPEN) return;
+    const bounds = lightningViewportBounds();
+    const key = bounds.map(v => v.toFixed(2)).join(',');
+    if (!force && key === lastViewportSubscription) return;
+    lastViewportSubscription = key;
+    // lightningmaps.org's live2 viewport subscription protocol.
+    lightningSocket.send(JSON.stringify({
+      v: 24, i: {}, s: false, x: 0, w: 0, tx: 0, tw: 1,
+      a: 4, z: Math.round(zoom), b: true, h: '', l: 1, t: 1,
+      from_lightningmaps_org: true, p: bounds, r: 'A'
+    }));
+  }
+
+  function connectLightningFeed() {
+    if (!('WebSocket' in window)) { updateLightningFeedStatus('このブラウザはWebSocket非対応'); return; }
+    if (lightningSocket && (lightningSocket.readyState === WebSocket.OPEN || lightningSocket.readyState === WebSocket.CONNECTING)) return;
+    try {
+      lightningSocket = new WebSocket('wss://live2.lightningmaps.org/');
+      lightningSocket.onopen = () => {
+        lightningFeedConnected = true;
+        lightningReconnectDelay = 2500;
+        lastViewportSubscription = '';
+        subscribeLightningViewport(true);
+        updateLightningFeedStatus('データ受信中');
+      };
+      lightningSocket.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (Array.isArray(data)) data.forEach(x => acceptObservedStrike(x));
+          else if (Array.isArray(data.strokes)) data.strokes.forEach(x => acceptObservedStrike(x));
+          else if (Number.isFinite(data.lat) && Number.isFinite(data.lon)) acceptObservedStrike(data);
+        } catch (err) {
+          // Ignore non-JSON protocol frames; keep the live connection alive.
+        }
+      };
+      lightningSocket.onerror = () => updateLightningFeedStatus('通信エラー');
+      lightningSocket.onclose = () => {
+        lightningFeedConnected = false;
+        updateLightningFeedStatus('再接続するよ');
+        clearTimeout(lightningReconnectTimer);
+        lightningReconnectTimer = setTimeout(connectLightningFeed, lightningReconnectDelay);
+        lightningReconnectDelay = Math.min(30000, lightningReconnectDelay * 1.8);
+      };
+    } catch (err) {
+      lightningFeedConnected = false;
+      updateLightningFeedStatus('接続できない環境です');
+      clearTimeout(lightningReconnectTimer);
+      lightningReconnectTimer = setTimeout(connectLightningFeed, lightningReconnectDelay);
+      lightningReconnectDelay = Math.min(30000, lightningReconnectDelay * 1.8);
+    }
+  }
+
+  function drawObservedStrikes() {
+    const now = Date.now();
+    for (const strike of observedStrikes) {
+      const age = now - strike.time;
+      if (age > 10 * 60 * 1000) continue;
+      const pt = latLonToScreen(strike.lat, strike.lon);
+      if (pt.x < -30 || pt.x > canvas.width + 30 || pt.y < -30 || pt.y > canvas.height + 30) continue;
+      const alpha = Math.max(0.25, 1 - age / (10 * 60 * 1000));
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, age < 15000 ? 7 : 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.font = 'bold 17px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fff7ae';
+      ctx.fillText('⚡', pt.x, pt.y - 13);
+      ctx.restore();
+    }
+  }
+
+
+  function formatTime(d) {
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    const cs = String(Math.floor(d.getMilliseconds() / 10)).padStart(2, '0');
+    return `${hh}:${mm}:${ss}.${cs}`;
+  }
+
+  function drawVectorBaseMap() {
+    // Ocean / Sea background
+    ctx.fillStyle = '#e7f4fb';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle lat/lon grid
+    ctx.strokeStyle = 'rgba(55, 132, 170, 0.10)';
+    ctx.lineWidth = 1;
+    const stepDeg = zoom >= 13 ? 0.02 : zoom >= 11 ? 0.05 : 0.2;
+    const bounds = visibleGeoBounds();
+    const topLeft = { lat: bounds.maxLat, lon: bounds.minLon };
+    const botRight = { lat: bounds.minLat, lon: bounds.maxLon };
+
+    const startLat = Math.floor(botRight.lat / stepDeg) * stepDeg;
+    for (let lat = startLat; lat <= topLeft.lat; lat += stepDeg) {
+      const p = latLonToScreen(lat, centerLon);
+      ctx.beginPath(); ctx.moveTo(0, p.y); ctx.lineTo(canvas.width, p.y); ctx.stroke();
+    }
+    const startLon = Math.floor(topLeft.lon / stepDeg) * stepDeg;
+    for (let lon = startLon; lon <= botRight.lon; lon += stepDeg) {
+      const p = latLonToScreen(centerLat, lon);
+      ctx.beginPath(); ctx.moveTo(p.x, 0); ctx.lineTo(p.x, canvas.height); ctx.stroke();
+    }
+
+    // Landmasses
+    ctx.fillStyle = '#dcecf2';
+    ctx.strokeStyle = '#9bc7d8';
+    ctx.lineWidth = 1.4;
+    for (const poly of landPolygons) {
+      ctx.beginPath();
+      poly.forEach(([lat, lon], idx) => {
+        const pt = latLonToScreen(lat, lon);
+        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Urban block texture on land
+    const ppk = pixelsPerKm(centerLat);
+    if (ppk > 14) {
+      ctx.strokeStyle = 'rgba(83, 128, 151, 0.08)';
+      ctx.lineWidth = 1;
+      const blockStep = 0.005;
+      for (let lat = startLat; lat <= topLeft.lat; lat += blockStep) {
+        const p = latLonToScreen(lat, centerLon);
+        ctx.beginPath(); ctx.moveTo(0, p.y); ctx.lineTo(canvas.width, p.y); ctx.stroke();
+      }
+      for (let lon = startLon; lon <= botRight.lon; lon += blockStep) {
+        const p = latLonToScreen(centerLat, lon);
+        ctx.beginPath(); ctx.moveTo(p.x, 0); ctx.lineTo(p.x, canvas.height); ctx.stroke();
+      }
+    }
+
+    // Rivers
+    ctx.strokeStyle = '#76bfd8';
+    ctx.lineWidth = Math.max(2, ppk * 0.08);
+    ctx.lineCap = 'round';
+    for (const river of rivers) {
+      ctx.beginPath();
+      river.forEach(([lat, lon], idx) => {
+        const pt = latLonToScreen(lat, lon);
+        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.stroke();
+    }
+
+    // Roads & Railways
+    ctx.strokeStyle = '#9bb2c0';
+    ctx.lineWidth = Math.max(1.8, ppk * 0.06);
+    for (const road of roads) {
+      ctx.beginPath();
+      road.forEach(([lat, lon], idx) => {
+        const pt = latLonToScreen(lat, lon);
+        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.stroke();
+    }
+
+    // Online GSI Tile Overlay (if reachable & enabled)
+    if (useTileOverlay) {
+      const zInt = Math.max(5, Math.min(18, Math.round(zoom)));
+      const minX = Math.floor(lon2tileX(topLeft.lon, zInt));
+      const maxX = Math.floor(lon2tileX(botRight.lon, zInt));
+      const minY = Math.floor(lat2tileY(topLeft.lat, zInt));
+      const maxY = Math.floor(lat2tileY(botRight.lat, zInt));
+
+      ctx.save();
+      ctx.globalAlpha = 0.98;
+      ctx.filter = baseMapStyle === 'photo' ? 'none' : 'brightness(1.04) saturate(1.02) contrast(1.02)';
+      for (let x = minX; x <= maxX; x++) {
+        for (let y = minY; y <= maxY; y++) {
+          const key = `${baseMapStyle}/${zInt}/${x}/${y}`;
+          let entry = tileCache.get(key);
+          if (!entry) {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            entry = { img, loaded: false, failed: false };
+            img.onload = () => { entry.loaded = true; };
+            img.onerror = () => { entry.failed = true; };
+            const layer = baseMapStyle === 'photo' ? (zInt >= 14 ? 'seamlessphoto' : 'pale') : baseMapStyle === 'standard' ? 'std' : 'pale';
+            const ext = layer === 'seamlessphoto' ? 'jpg' : 'png';
+            img.src = `https://cyberjapandata.gsi.go.jp/xyz/${layer}/${zInt}/${x}/${y}.${ext}`;
+            tileCache.set(key, entry);
+            if (tileCache.size > 1200) tileCache.delete(tileCache.keys().next().value);
+          }
+          if (entry.loaded) {
+            const nw = latLonToScreen(tileY2lat(y, zInt), tileX2lon(x, zInt));
+            const se = latLonToScreen(tileY2lat(y + 1, zInt), tileX2lon(x + 1, zInt));
+            ctx.drawImage(entry.img, nw.x, nw.y, se.x - nw.x + 0.6, se.y - nw.y + 0.6);
+          }
+        }
+      }
+      ctx.filter = 'none';
+      ctx.restore();
+    }
+
+    // Landmarks & Station Labels
+    ctx.font = '600 11px sans-serif';
+    ctx.textBaseline = 'middle';
+    for (const lm of landmarks) {
+      const pt = latLonToScreen(lm.lat, lm.lon);
+      if (pt.x < -100 || pt.x > canvas.width + 100 || pt.y < -40 || pt.y > canvas.height + 40) continue;
+
+      ctx.fillStyle = lm.type === 'station' ? '#238eb8' : '#48a58d';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.lineWidth = 3;
+      ctx.strokeText(lm.name, pt.x + 7, pt.y);
+      ctx.fillStyle = '#29485b';
+      ctx.fillText(lm.name, pt.x + 7, pt.y);
+    }
+  }
+
+  function radarTileUrl(z, x, y) {
+    if (!radarBaseTime || !radarValidTime) return null;
+    return `https://www.jma.go.jp/bosai/jmatile/data/nowc/${radarBaseTime}/none/${radarValidTime}/surf/hrpns/${z}/${x}/${y}.png`;
+  }
+
+  function getVisibleRadarTiles() {
+    const zInt = Math.max(4, Math.min(10, Math.round(Math.round(zoom) / 2) * 2));
+    const bounds = visibleGeoBounds();
+    const topLeft = { lat: bounds.maxLat, lon: bounds.minLon };
+    const botRight = { lat: bounds.minLat, lon: bounds.maxLon };
+    const minX = Math.max(0, Math.floor(lon2tileX(topLeft.lon, zInt)));
+    const maxX = Math.min(Math.pow(2, zInt) - 1, Math.floor(lon2tileX(botRight.lon, zInt)));
+    const minY = Math.max(0, Math.floor(lat2tileY(topLeft.lat, zInt)));
+    const maxY = Math.min(Math.pow(2, zInt) - 1, Math.floor(lat2tileY(botRight.lat, zInt)));
+    const tiles = [];
+    for (let x = minX; x <= maxX; x++) for (let y = minY; y <= maxY; y++) tiles.push({ z: zInt, x, y });
+    return tiles;
+  }
+
+  function getRadarTileEntry(z, x, y) {
+    const key = `${radarBaseTime}/${radarValidTime}/${z}/${x}/${y}`;
+    let entry = radarTileCache.get(key);
+    if (!entry) {
+      const img = new Image();
+      entry = { img, loaded: false, failed: false, pixels: null, pixelFailed: false };
+      img.crossOrigin = 'anonymous';
+      img.onload = () => { entry.loaded = true; };
+      img.onerror = () => { entry.failed = true; };
+      img.src = radarTileUrl(z, x, y);
+      radarTileCache.set(key, entry);
+      if (radarTileCache.size > 240) {
+        const firstKey = radarTileCache.keys().next().value;
+        if (firstKey !== key) radarTileCache.delete(firstKey);
+      }
+    }
+    return entry;
+  }
+
+  function getRadarPixelGrid(entry, divisions = 32) {
+    if (entry.pixels || entry.pixelFailed || !entry.loaded) return entry.pixels;
+    try {
+      const sampleCanvas = document.createElement('canvas');
+      sampleCanvas.width = 256;
+      sampleCanvas.height = 256;
+      const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+      sampleCtx.drawImage(entry.img, 0, 0, 256, 256);
+      const raw = sampleCtx.getImageData(0, 0, 256, 256).data;
+      const grid = new Array(divisions * divisions);
+      for (let gy = 0; gy < divisions; gy++) {
+        for (let gx = 0; gx < divisions; gx++) {
+          const sx = Math.min(255, Math.floor((gx + 0.5) * 256 / divisions));
+          const sy = Math.min(255, Math.floor((gy + 0.5) * 256 / divisions));
+          const i = (sy * 256 + sx) * 4;
+          const r = raw[i], g = raw[i + 1], b = raw[i + 2], a = raw[i + 3];
+          if (a < 24) { grid[gy * divisions + gx] = 0; continue; }
+          // Convert the JMA palette hue into a relative display height.
+          // This is a visual intensity index, not a calibrated mm/h measurement.
+          const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+          let hue = 0;
+          if (d > 0) {
+            if (max === r) hue = 60 * (((g - b) / d) % 6);
+            else if (max === g) hue = 60 * ((b - r) / d + 2);
+            else hue = 60 * ((r - g) / d + 4);
+          }
+          if (hue < 0) hue += 360;
+          const sat = max === 0 ? 0 : d / max;
+          if (sat < 0.16 && max < 225) { grid[gy * divisions + gx] = 0; continue; }
+          let strength;
+          if (hue >= 175 && hue <= 260) strength = 0.22;
+          else if (hue >= 85 && hue < 175) strength = 0.42;
+          else if (hue >= 42 && hue < 85) strength = 0.62;
+          else if (hue >= 15 && hue < 42) strength = 0.82;
+          else strength = 1.0;
+          strength *= Math.max(0.35, Math.min(1, a / 255));
+          grid[gy * divisions + gx] = strength;
+        }
+      }
+      entry.pixels = grid;
+      return grid;
+    } catch (e) {
+      entry.pixelFailed = true;
+      return null;
+    }
+  }
+
+  function drawRadarLayer() {
+    if (!radarEnabled || !radarBaseTime || !radarValidTime) return;
+    const tiles = getVisibleRadarTiles();
+    ctx.save();
+    ctx.globalAlpha = radarOpacity;
+    for (const tile of tiles) {
+      const entry = getRadarTileEntry(tile.z, tile.x, tile.y);
+      if (!entry.loaded) continue;
+      const nw = latLonToScreen(tileY2lat(tile.y, tile.z), tileX2lon(tile.x, tile.z));
+      const se = latLonToScreen(tileY2lat(tile.y + 1, tile.z), tileX2lon(tile.x + 1, tile.z));
+      try { ctx.drawImage(entry.img, nw.x, nw.y, se.x - nw.x + 0.6, se.y - nw.y + 0.6); } catch (e) {}
+    }
+    ctx.restore();
+  }
+
+  function drawRadar3DLayer() {
+    if (!radarEnabled || !radar3DEnabled || !radarBaseTime || !radarValidTime) return;
+    const tiles = getVisibleRadarTiles();
+    const divisions = 28;
+    let pixelAccessFailed = false;
+    ctx.save();
+    for (const tile of tiles) {
+      const entry = getRadarTileEntry(tile.z, tile.x, tile.y);
+      if (!entry.loaded) continue;
+      const grid = getRadarPixelGrid(entry, divisions);
+      if (!grid) { pixelAccessFailed = true; continue; }
+      const nw = latLonToScreen(tileY2lat(tile.y, tile.z), tileX2lon(tile.x, tile.z));
+      const se = latLonToScreen(tileY2lat(tile.y + 1, tile.z), tileX2lon(tile.x + 1, tile.z));
+      const tileW = (se.x - nw.x) / divisions;
+      const tileH = (se.y - nw.y) / divisions;
+      const sideX = Math.max(1.2, tileW * 0.22);
+      const sideY = Math.max(1.2, tileH * 0.22);
+      for (let gy = 0; gy < divisions; gy++) {
+        for (let gx = 0; gx < divisions; gx++) {
+          const strength = grid[gy * divisions + gx];
+          if (strength <= 0.05) continue;
+          const x = nw.x + gx * tileW;
+          const y = nw.y + gy * tileH;
+          const h = (4 + strength * 42) * radar3DHeight;
+          let topColor, sideColor, frontColor;
+          if (strength < 0.32) { topColor = '#67e8f9'; sideColor = '#0e7490'; frontColor = '#0891b2'; }
+          else if (strength < 0.52) { topColor = '#86efac'; sideColor = '#15803d'; frontColor = '#16a34a'; }
+          else if (strength < 0.72) { topColor = '#fde047'; sideColor = '#a16207'; frontColor = '#ca8a04'; }
+          else if (strength < 0.9) { topColor = '#fdba74'; sideColor = '#c2410c'; frontColor = '#ea580c'; }
+          else { topColor = '#fca5a5'; sideColor = '#991b1b'; frontColor = '#dc2626'; }
+          const w = Math.max(1, tileW - 0.65);
+          const hh = Math.max(1, tileH - 0.65);
+          const bx = x + 0.3, by = y + 0.3;
+          const tx = bx, ty = by - h;
+          // Front wall: height is the vertical axis.
+          ctx.globalAlpha = radarOpacity * 0.88;
+          ctx.fillStyle = frontColor;
+          ctx.beginPath();
+          ctx.moveTo(bx, by); ctx.lineTo(bx + w, by);
+          ctx.lineTo(bx + w, ty); ctx.lineTo(bx, ty);
+          ctx.closePath(); ctx.fill();
+          // Right wall gives each rainfall cell a visible 3D depth.
+          ctx.fillStyle = sideColor;
+          ctx.beginPath();
+          ctx.moveTo(bx + w, by); ctx.lineTo(bx + w + sideX, by + sideY);
+          ctx.lineTo(bx + w + sideX, ty + sideY); ctx.lineTo(bx + w, ty);
+          ctx.closePath(); ctx.fill();
+          // Top face is offset diagonally, making the raised column read as a prism.
+          ctx.fillStyle = topColor;
+          ctx.beginPath();
+          ctx.moveTo(bx, ty); ctx.lineTo(bx + w, ty);
+          ctx.lineTo(bx + w + sideX, ty + sideY); ctx.lineTo(bx + sideX, ty + sideY);
+          ctx.closePath(); ctx.fill();
+          ctx.globalAlpha = radarOpacity * 0.72;
+          ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+          ctx.lineWidth = 0.45;
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+    const status = document.getElementById('radarStatus');
+    if (pixelAccessFailed && !status.dataset.pixelWarning) {
+      status.dataset.pixelWarning = '1';
+      status.textContent = 'この環境では降水タイルの色データを読み取れないため、3D化できないよ。通常の2Dレーダーに切り替えるね。';
+      radar3DEnabled = false;
+      document.getElementById('radar3DToggle').checked = false;
+    }
+  }
+
+  function formatJmaTime(value) {
+    if (!value || !/^\d{14}$/.test(value)) return "時刻不明";
+    return `${value.slice(4,6)}/${value.slice(6,8)} ${value.slice(8,10)}:${value.slice(10,12)}`;
+  }
+
+  async function refreshRadar() {
+    if (radarLoading) return;
+    radarLoading = true;
+    const status = document.getElementById('radarStatus');
+    const timeLabel = document.getElementById('radarTime');
+    status.textContent = '気象庁の最新時刻一覧を取得中…';
+    try {
+      const url = `https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N1.json?_=${Date.now()}`;
+      const response = await fetch(url, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const list = await response.json();
+      const latest = Array.isArray(list)
+        ? list.find(item => Array.isArray(item.elements) && item.elements.includes('hrpns'))
+        : null;
+      if (!latest || !latest.basetime || !latest.validtime) throw new Error('最新時刻情報が見つかりません');
+      radarBaseTime = latest.basetime;
+      radarValidTime = latest.validtime;
+      radarLastUpdated = new Date();
+      radarError = "";
+      timeLabel.textContent = formatJmaTime(radarValidTime);
+      status.textContent = `実況データ取得済み。対象時刻 ${formatJmaTime(radarValidTime)}（5分更新目安）`;
+      // Clear old-time tiles so the new frame loads immediately.
+      for (const key of radarTileCache.keys()) {
+        if (!key.startsWith(`${radarBaseTime}/${radarValidTime}/`)) radarTileCache.delete(key);
+      }
+    } catch (error) {
+      radarError = error && error.message ? error.message : '取得失敗';
+      status.textContent = `レーダー取得不可: ${radarError}。地図・雷鳴範囲は通常どおり表示されるよ。`;
+      timeLabel.textContent = '取得失敗';
+    } finally {
+      radarLoading = false;
+    }
+  }
+
+  function setRadarEnabled(enabled) {
+    radarEnabled = enabled;
+    const status = document.getElementById('radarStatus');
+    if (enabled) {
+      if (radarBaseTime && radarValidTime) {
+        status.textContent = `3D降水柱を表示中。対象時刻 ${formatJmaTime(radarValidTime)}。雷マーカー・音波リングも重ねて表示するよ。`;
+      } else {
+        refreshRadar();
+      }
+    } else {
