@@ -1110,103 +1110,34 @@
   }
 
   function updateStatusPanel(elapsedSec = 0) {
-
-    if (!hasObservedStrike) {
+    const displayStrike = selectedStrike || (hasObservedStrike
+      ? { lat: strikeLat, lon: strikeLon, time: lastObservedStrikeMs }
+      : null);
+    if (!displayStrike) {
       document.getElementById('statusInfo').innerHTML = '⚡ 実測落雷を待機中。ランダムな落雷や架空の地点は表示しないよ。<br>地図をクリックすると観測点を設定できるよ。';
       return;
     }
-    const distKm = haversineKm(strikeLat, strikeLon, measureLat, measureLon);
-    const soundSpeedKmPerSec = (343 + windSpeed) / 1000;
-    const arrivalSec = distKm / soundSpeedKmPerSec;
+    const distKm = haversineKm(displayStrike.lat, displayStrike.lon, measureLat, measureLon);
+    const soundSpeedKmPerSec = getSoundSpeedMps() / 1000;
+    const travelSec = distKm / soundSpeedKmPerSec;
+    const elapsedSecFromStrike = Math.max(0, (Date.now() - displayStrike.time) / 1000);
+    const remainingSec = Math.max(0, travelSec - elapsedSecFromStrike);
+    const arrivalText = elapsedSecFromStrike >= travelSec ? '到達済み' : `あと ${remainingSec.toFixed(1)}秒`;
     const factor = getEffectiveFactor();
-
     let loudness = '聞こえない（可聴限界外）';
     if (distKm <= 3.0 * factor) loudness = '爆音・地響きレベル（90〜120 dB）';
     else if (distKm <= 10.0 * factor) loudness = 'まともにハッキリ聞こえる（60〜90 dB）';
     else if (distKm <= maxDistKm * factor) loudness = '遠雷としてゴロゴロ聞こえる（35〜60 dB）';
-
     document.getElementById('statusInfo').innerHTML = `
-      <b>⚡ 最新の観測落雷:</b> ${strikePlaceName}<br>
-      <b>🕒 発生時刻:</b> ${strikeWallClockStr}<br>
-      <b>📍 観測点距離:</b> ${distKm.toFixed(2)} km (音到達: <b>+${arrivalSec.toFixed(1)}秒後</b>)<br>
-      <b>🔊 聞こえ方判定:</b> ${loudness}<br>
-      <small>※雷鳴の波面は観測時刻を基準にした概算表示。落雷位置は検知ネットワークの推定値。</small>
+      <b>⚡ ${selectedStrike ? '選択中の観測落雷' : '最新の観測落雷'}:</b> ${selectedStrike ? '選択した雷' : strikePlaceName}<br>
+      <b>🕒 発生時刻:</b> ${formatTime(new Date(displayStrike.time))}<br>
+      <b>📍 観測点距離:</b> ${distKm.toFixed(2)} km<br>
+      <b>☀ 光の到達:</b> ${(distKm * 1000 / 299792458).toFixed(3)}秒（発生からの経過で判定）<br>
+      <b>🔊 雷鳴の到達:</b> <b>${arrivalText}</b><br>
+      <b>聞こえ方:</b> ${loudness}<br>
+      <small>※到達時間は観測時刻・気温による音速からの概算。落雷位置は検知ネットワークの推定値。</small>
     `;
   }
-
-  function updateLockedStrikeList() {
-    const el = document.getElementById('lockedStrikeList');
-    if (!el) return;
-    const rows = [...lockedStrikes.values()].map((x, i) =>
-      `${i + 1}. ${formatTime(new Date(x.time))} (${x.lat.toFixed(3)}, ${x.lon.toFixed(3)})`
-    );
-    el.textContent = `🔒 ロック ${lockedStrikes.size} / 3件${rows.length ? ' ｜ ' + rows.join(' ｜ ') : ''}`;
-  }
-
-  function updateSelectedStrikePanel() {
-    const panel = document.getElementById('strikeDetail');
-    const content = document.getElementById('strikeDetailContent');
-    if (!selectedStrike) { panel.style.display = 'none'; return; }
-    const s = selectedStrike;
-    const distanceKm = haversineKm(s.lat, s.lon, measureLat, measureLon);
-    const speed = getSoundSpeedMps();
-    const elapsed = Math.max(0, (Date.now() - s.time) / 1000);
-    const lightSeconds = distanceKm * 1000 / 299792458;
-    const soundSeconds = distanceKm * 1000 / speed;
-    const lightRemaining = Math.max(0, lightSeconds - elapsed);
-    const soundRemaining = Math.max(0, soundSeconds - elapsed);
-    const lightText = elapsed >= lightSeconds ? '到達済み' : `あと ${lightRemaining.toFixed(3)} 秒`;
-    const soundText = elapsed >= soundSeconds ? '到達済み' : `あと ${soundRemaining.toFixed(1)} 秒`;
-    const locked = lockedStrikes.has(s.id);
-    content.innerHTML = `
-      <div class="detail-line"><b>発生時刻:</b> ${formatTime(new Date(s.time))}</div>
-      <div class="detail-line"><b>座標:</b> ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}</div>
-      <div class="detail-line"><b>観測点まで:</b> ${distanceKm.toFixed(2)} km</div>
-      <div class="detail-line"><b>光の到達:</b> ${lightText}</div>
-      <div class="detail-line"><b>雷鳴の到達:</b> ${soundText}</div>
-      <div class="detail-line"><b>音速:</b> 約 ${speed.toFixed(1)} m/s (${temperatureSourceLabel})</div>
-      <div class="detail-line"><b>状態:</b> ${locked ? '🔒 ロック中・保持対象' : '通常データ'}</div>
-      <div class="detail-line" style="color:#607f92;font-size:10px;">※到達時間は観測時刻からの概算。観測点を変更すると再計算するよ。</div>
-    `;
-    const lockBtn = document.getElementById('toggleStrikeLock');
-    lockBtn.textContent = locked ? '🔓 ロック解除' : '🔒 ロックする';
-    lockBtn.disabled = !locked && lockedStrikes.size >= 3;
-    lockBtn.title = lockBtn.disabled ? 'ロックは最大3件まで' : '';
-    panel.style.display = 'block';
-    updateLockedStrikeList();
-  }
-
-  function selectStrike(strike) {
-    selectedStrike = strike;
-    updateSelectedStrikePanel();
-    updateStatusPanel();
-  }
-
-  function toggleSelectedStrikeLock() {
-    if (!selectedStrike) return;
-    const id = selectedStrike.id;
-    if (lockedStrikes.has(id)) {
-      lockedStrikes.delete(id);
-    } else {
-      if (lockedStrikes.size >= 3) {
-        alert('ロックできる雷は最大3件までだよ。先にどれかのロックを解除してね。');
-        return;
-      }
-      lockedStrikes.set(id, selectedStrike);
-    }
-    updateSelectedStrikePanel();
-  }
-
-  document.getElementById('closeStrikeDetail').addEventListener('click', () => {
-    selectedStrike = null;
-    document.getElementById('strikeDetail').style.display = 'none';
-  });
-  document.getElementById('toggleStrikeLock').addEventListener('click', toggleSelectedStrikeLock);
-  document.getElementById('focusStrike').addEventListener('click', () => {
-    if (!selectedStrike) return;
-    centerLat = selectedStrike.lat; centerLon = selectedStrike.lon;
-    zoom = Math.max(zoom, 13);
-  });
 
   // Camera transform: rotate the whole map and compress its vertical axis for a lightweight 3D-like view.
   function applyViewTransform() {
@@ -1420,8 +1351,8 @@
     const wasSingle = activePointers.size === 1;
     const mp = pointerPoint(e);
     if (wasSingle && movedDistance < 7 && performance.now()-gestureStartTime < 500) {
-      const tapX = e.clientX * (canvas.width / window.innerWidth);
-      const tapY = e.clientY * (canvas.height / window.innerHeight);
+      const tapX = mp.x;
+      const tapY = mp.y;
       const candidates = [...new Map([...observedStrikes, ...lockedStrikes.values()].map(x => [x.id, x])).values()];
       let nearest = null, nearestPx = 25;
       for (const strike of candidates) {
